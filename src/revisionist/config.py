@@ -56,6 +56,7 @@ class TrufflehogConfig:
     rescan: bool = True
     binary: str = "trufflehog"
     min_length: int = 8
+    allow_composite: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,7 +154,9 @@ def _trufflehog(data: dict[str, Any], base: Path) -> TrufflehogConfig:
     table = _table(data, "trufflehog")
     section = "trufflehog"
     _check_keys(
-        table, section, {"report", "run", "verified_only", "rescan", "binary", "min_length"}
+        table,
+        section,
+        {"report", "run", "verified_only", "rescan", "binary", "min_length", "allow_composite"},
     )
     defaults = TrufflehogConfig()
     report = _value(table, section, "report", str)
@@ -173,6 +176,7 @@ def _trufflehog(data: dict[str, Any], base: Path) -> TrufflehogConfig:
         rescan=flag("rescan", defaults.rescan),
         binary=_value(table, section, "binary", str) or defaults.binary,
         min_length=defaults.min_length if min_length is None else min_length,
+        allow_composite=flag("allow_composite", defaults.allow_composite),
     )
 
 

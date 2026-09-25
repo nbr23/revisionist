@@ -109,8 +109,24 @@ def ingest(config: Config, history: History) -> Ingestion:
         findings += scan(history.repo, history.branch, settings)
     if settings.verified_only:
         findings = [f for f in findings if f.verified]
+    composite = [f for f in findings if f.composite]
+    if composite and not settings.allow_composite:
+        raise TrufflehogError(_composite_failure(composite))
     rules, warnings = _rules(findings, config.scrub.replacement, settings.min_length)
     return Ingestion(RuleSet((*base.rules, *rules)), len(findings), tuple(warnings))
+
+
+def _composite_failure(findings: Iterable[Finding]) -> str:
+    locations = sorted({f"  {f.detector} finding in {f.location()}" for f in findings})
+    return "\n".join(
+        [
+            "trufflehog findings have a composite value and no SecretParts, so parts of the",
+            "secret cannot be turned into rules and could leak undetected. Use a trufflehog",
+            "version that reports SecretParts, add explicit rules for every part and set",
+            "trufflehog.allow_composite = true, or exclude the files:",
+            *locations,
+        ]
+    )
 
 
 def _rules(

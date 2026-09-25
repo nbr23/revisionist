@@ -176,6 +176,7 @@ def test_ingest_warnings_never_contain_values(tmp_path: Path) -> None:
         record(
             "URI", "https://admin:pw@db.internal", parts={"username": "admin", "password": "pw"}
         ),
+        section="allow_composite = true\n",
     )
     text = "\n".join(result.warnings)
     assert "AWS finding in config.env (commit aaaaaaaaaaaa) has a composite value" in text
@@ -184,6 +185,17 @@ def test_ingest_warnings_never_contain_values(tmp_path: Path) -> None:
     for value in (CREDS.aws_id, CREDS.aws_secret, CREDS.github, "admin", "pw"):
         assert value not in text
     assert b"admin" not in {rule.pattern for rule in result.rules.rules}
+
+
+def test_composite_findings_fail_by_default(tmp_path: Path) -> None:
+    legacy = record("AWS", CREDS.aws_id, f"{CREDS.aws_id}:{CREDS.aws_secret}")
+    with pytest.raises(TrufflehogError) as raised:
+        ingest_report(tmp_path, legacy, record("Github", CREDS.github))
+    message = str(raised.value)
+    assert "AWS finding in config.env (commit aaaaaaaaaaaa)" in message
+    assert "allow_composite" in message
+    for value in (CREDS.aws_id, CREDS.aws_secret, CREDS.github):
+        assert value not in message
 
 
 def test_verified_only_and_min_length(tmp_path: Path) -> None:
@@ -217,7 +229,7 @@ def test_trufflehog_config(tmp_path: Path) -> None:
     config = trufflehog_config(
         tmp_path,
         'report = "r.jsonl"\nrun = true\nverified_only = true\nrescan = false\n'
-        'binary = "/opt/th"\nmin_length = 12\n',
+        'binary = "/opt/th"\nmin_length = 12\nallow_composite = true\n',
     )
     th = config.trufflehog
     assert (
@@ -228,7 +240,8 @@ def test_trufflehog_config(tmp_path: Path) -> None:
         th.rescan,
         th.binary,
         th.min_length,
-    ) == (True, tmp_path / "r.jsonl", True, True, False, "/opt/th", 12)
+        th.allow_composite,
+    ) == (True, tmp_path / "r.jsonl", True, True, False, "/opt/th", 12, True)
     defaults = trufflehog_config(tmp_path, "").trufflehog
     assert (defaults.enabled, defaults.report, defaults.run, defaults.rescan) == (
         True,
@@ -357,7 +370,7 @@ def test_bare_source_run_mode(
 
 
 @requires_binary
-def test_legacy_report_without_parts_warns_in_summary(
+def test_legacy_report_without_parts_fails_unless_allowed(
     source: RepoBuilder, write_config: WriteConfig, tmp_path: Path
 ) -> None:
     leaky_repo(source)
@@ -383,8 +396,13 @@ def test_legacy_report_without_parts_warns_in_summary(
         legacy.append(entry)
     report_path = tmp_path / "legacy.jsonl"
     report_path.write_bytes(jsonl(*legacy))
-    config = write_config(source.path, body=f'[trufflehog]\nreport = "{report_path}"\n')
+    strict = write_config(source.path, body=f'[trufflehog]\nreport = "{report_path}"\n')
+    with pytest.raises(TrufflehogError, match="composite value and no SecretParts"):
+        engine.rewrite(strict)
+    assert not strict.output.repo.exists()
 
+    body = f'[trufflehog]\nreport = "{report_path}"\nallow_composite = true\n'
+    config = write_config(source.path, body=body)
     result = engine.rewrite(config)
 
     summary = report.summary(result)
