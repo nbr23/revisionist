@@ -27,6 +27,7 @@ class RewriteResult:
     history: History
     commit_map: dict[str, str | None]
     dropped: dict[str, tuple[DroppedPath, ...]]
+    events: worker.Events
     violations: tuple[Violation, ...]
 
 
@@ -81,13 +82,15 @@ def _build(config: Config, history: History, staging: Path) -> RewriteResult:
     outcome = worker.run(_job(config, history, staging))
     if outcome.error:
         raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
+    if config.scrub.binary == "fail" and outcome.events.binary:
+        raise EngineError(_binary_failure(outcome.events.binary))
     commit_map = _read_commit_map(staging)
     if not any(commit_map.values()):
         raise EngineError(f"every commit on {history.branch} would be pruned; nothing to write")
     _clean(staging)
     violations = tuple(verify(staging, config, history))
-    dropped = _dropped(config, history, outcome)
-    return RewriteResult(staging, history, commit_map, dropped, violations)
+    dropped = _dropped(config, history, outcome.events)
+    return RewriteResult(staging, history, commit_map, dropped, outcome.events, violations)
 
 
 def _job(config: Config, history: History, staging: Path) -> worker.Job:
@@ -97,17 +100,37 @@ def _job(config: Config, history: History, staging: Path) -> worker.Job:
         repo=staging,
         exclude=matcher,
         excluded_blobs=frozenset(blob.encode() for blob in blobs),
+        rules=config.scrub.rules,
+        scrub_messages=config.scrub.messages,
+    )
+
+
+def _binary_failure(binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]]) -> str:
+    found: dict[bytes, set[str]] = {}
+    for entries in binary.values():
+        for path, rule_ids in entries:
+            found.setdefault(path, set()).update(rule_ids)
+    lines = [
+        f"  {path.decode('utf-8', 'backslashreplace')} (rules: {', '.join(sorted(ids))})"
+        for path, ids in sorted(found.items())
+    ]
+    return "\n".join(
+        [
+            "binary files match scrub rules and cannot be scrubbed safely;",
+            'exclude them under [paths] or set scrub.binary = "skip":',
+            *lines,
+        ]
     )
 
 
 def _dropped(
-    config: Config, history: History, outcome: worker.Outcome
+    config: Config, history: History, events: worker.Events
 ) -> dict[str, tuple[DroppedPath, ...]]:
     by_pattern = paths.dropped_by_pattern(history.commits, config.paths.exclude)
     dropped = {}
     for commit in history.commits:
         entries = [DroppedPath(p, "pattern") for p in by_pattern.get(commit.oid, ())]
-        entries += [DroppedPath(p, "content") for p in outcome.content_drops.get(commit.oid, ())]
+        entries += [DroppedPath(p, "content") for p in events.content_drops.get(commit.oid, ())]
         if entries:
             dropped[commit.oid] = tuple(entries)
     return dropped

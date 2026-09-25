@@ -13,6 +13,7 @@ def _display(path: bytes) -> str:
 
 def to_dict(result: RewriteResult) -> dict[str, Any]:
     history = result.history
+    events = result.events
     kept = sum(1 for new in result.commit_map.values() if new)
     return {
         "source": {"repo": str(history.repo), "branch": history.branch, "tip": history.tip},
@@ -28,6 +29,21 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
             for commit, entries in result.dropped.items()
             for entry in entries
         ],
+        "scrub": {
+            "hits": dict(sorted(events.hits.items())),
+            "scrubbed_paths": [
+                {"commit": commit, "path": _display(path)}
+                for commit, paths in events.scrubbed.items()
+                for path in paths
+            ],
+            "messages": events.messages,
+            "tags": events.tags,
+            "binary_skipped": [
+                {"commit": commit, "path": _display(path), "rules": list(rules)}
+                for commit, entries in events.binary.items()
+                for path, rules in entries
+            ],
+        },
         "verification": {
             "passed": not result.violations,
             "violations": [{"check": v.check, "detail": v.detail} for v in result.violations],
@@ -58,9 +74,27 @@ def summary(result: RewriteResult) -> str:
         lines.append(f"Dropped paths: {len(counts)}")
         for (path, reason), count in sorted(counts.items()):
             lines.append(f"  {_display(path)} (by {reason}, {count} commit(s))")
+    lines.extend(_scrub_summary(result))
     if result.violations:
         lines.append(f"Verification: failed with {len(result.violations)} violation(s)")
         lines.extend(f"  {violation}" for violation in result.violations)
     else:
         lines.append("Verification: passed")
     return "\n".join(lines)
+
+
+def _scrub_summary(result: RewriteResult) -> list[str]:
+    events = result.events
+    lines = []
+    if events.hits:
+        changes = sum(len(paths) for paths in events.scrubbed.values())
+        lines.append(
+            f"Scrubbed: {sum(events.hits.values())} occurrence(s) in {changes} file change(s), "
+            f"{len(events.messages)} commit message(s), {len(events.tags)} tag message(s)"
+        )
+        lines.extend(f"  rule {rule}: {count}" for rule, count in sorted(events.hits.items()))
+    binary = sorted({path for entries in events.binary.values() for path, _ in entries})
+    if binary:
+        lines.append(f"Binary files left unscrubbed: {len(binary)}")
+        lines.extend(f"  {_display(path)}" for path in binary)
+    return lines

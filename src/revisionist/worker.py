@@ -2,6 +2,7 @@ import contextlib
 import os
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from multiprocessing import get_context
@@ -11,6 +12,7 @@ from typing import Any
 from revisionist.errors import RevisionistError
 from revisionist.gitio import GITLINK_MODE
 from revisionist.paths import PathMatcher
+from revisionist.scrub import RuleSet, is_binary
 
 
 @dataclass(frozen=True)
@@ -18,14 +20,26 @@ class Job:
     repo: Path
     exclude: PathMatcher = field(default_factory=PathMatcher)
     excluded_blobs: frozenset[bytes] = frozenset()
+    rules: RuleSet = field(default_factory=RuleSet)
+    scrub_messages: bool = True
     options: tuple[str, ...] = ()
+
+
+@dataclass
+class Events:
+    content_drops: dict[str, tuple[bytes, ...]] = field(default_factory=dict)
+    scrubbed: dict[str, tuple[bytes, ...]] = field(default_factory=dict)
+    binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]] = field(default_factory=dict)
+    messages: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    hits: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass(frozen=True)
 class Outcome:
     error: str | None
     log: str
-    content_drops: dict[str, tuple[bytes, ...]] = field(default_factory=dict)
+    events: Events = field(default_factory=Events)
 
 
 def run(job: Job) -> Outcome:
@@ -39,11 +53,7 @@ def _child(job: Job) -> Outcome:
         with _redirect_fds(log.fileno()):
             error = _filter(job, callbacks)
         log.seek(0)
-        return Outcome(
-            error=error,
-            log=log.read().decode(errors="replace"),
-            content_drops=callbacks.content_drops,
-        )
+        return Outcome(error, log.read().decode(errors="replace"), callbacks.events)
 
 
 @contextlib.contextmanager
@@ -62,28 +72,79 @@ def _redirect_fds(target: int):
             os.close(fd)
 
 
+@dataclass(frozen=True)
+class _Scrubbed:
+    blob_id: bytes | int
+    changed: bool
+    binary_rules: tuple[str, ...]
+
+
 class _Callbacks:
     def __init__(self, job: Job) -> None:
         self._job = job
         self._gitlink = GITLINK_MODE.encode()
-        self._pending: list[bytes] = []
-        self.content_drops: dict[str, tuple[bytes, ...]] = {}
+        self._cache: dict[bytes, _Scrubbed] = {}
+        self._dropped: list[bytes] = []
+        self._scrubbed: list[bytes] = []
+        self._binary: list[tuple[bytes, tuple[str, ...]]] = []
+        self.events = Events()
 
     def filename(self, filename: bytes) -> bytes | None:
         return None if self._job.exclude.matches(filename) else filename
 
     def file_info(
         self, filename: bytes, mode: bytes, blob_id: bytes, value: Any
-    ) -> tuple[bytes, bytes | None, bytes]:
-        if mode != self._gitlink and blob_id in self._job.excluded_blobs:
-            self._pending.append(filename)
+    ) -> tuple[bytes, bytes | None, bytes | int]:
+        if mode == self._gitlink:
+            return filename, mode, blob_id
+        if blob_id in self._job.excluded_blobs:
+            self._dropped.append(filename)
             return filename, None, blob_id
-        return filename, mode, blob_id
+        if not self._job.rules:
+            return filename, mode, blob_id
+        result = self._cache.get(blob_id)
+        if result is None:
+            result = self._scrub_blob(blob_id, value)
+            self._cache[blob_id] = result
+        if result.changed:
+            self._scrubbed.append(filename)
+        if result.binary_rules:
+            self._binary.append((filename, result.binary_rules))
+        return filename, mode, result.blob_id
+
+    def _scrub_blob(self, blob_id: bytes, value: Any) -> _Scrubbed:
+        data = value.get_contents_by_identifier(blob_id)
+        if is_binary(data):
+            return _Scrubbed(blob_id, False, self._job.rules.matching(data))
+        scrubbed, hits = self._job.rules.scrub(data)
+        if not hits:
+            return _Scrubbed(blob_id, False, ())
+        self.events.hits.update(hits)
+        return _Scrubbed(value.insert_file_with_contents(scrubbed), True, ())
 
     def commit(self, commit: Any, metadata: dict[str, Any]) -> None:
-        if self._pending:
-            self.content_drops[commit.original_id.decode()] = tuple(self._pending)
-            self._pending.clear()
+        oid = commit.original_id.decode()
+        for target, pending in (
+            (self.events.content_drops, self._dropped),
+            (self.events.scrubbed, self._scrubbed),
+            (self.events.binary, self._binary),
+        ):
+            if pending:
+                target[oid] = tuple(pending)
+                pending.clear()
+        if self._scrub_message(commit):
+            self.events.messages.append(oid)
+
+    def tag(self, tag: Any, metadata: dict[str, Any]) -> None:
+        if self._scrub_message(tag):
+            self.events.tags.append(tag.ref.decode(errors="backslashreplace"))
+
+    def _scrub_message(self, obj: Any) -> bool:
+        if not (self._job.scrub_messages and self._job.rules):
+            return False
+        obj.message, hits = self._job.rules.scrub(obj.message)
+        self.events.hits.update(hits)
+        return bool(hits)
 
 
 def _filter(job: Job, callbacks: _Callbacks) -> str | None:
@@ -97,6 +158,7 @@ def _filter(job: Job, callbacks: _Callbacks) -> str | None:
             filename_callback=callbacks.filename,
             file_info_callback=callbacks.file_info,
             commit_callback=callbacks.commit,
+            tag_callback=callbacks.tag,
         ).run()
     except SystemExit as e:
         return f"git-filter-repo exited: {e.code}"

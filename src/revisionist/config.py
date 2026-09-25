@@ -5,6 +5,17 @@ from typing import Any
 
 from revisionist.errors import RevisionistError
 from revisionist.paths import PathMatcher, PatternError, compile_patterns
+from revisionist.scrub import (
+    Rule,
+    RuleError,
+    RuleSet,
+    literal_rule,
+    parse_rule_file,
+    regex_rule,
+)
+
+DEFAULT_REPLACEMENT = "***REMOVED***"
+BINARY_MODES = ("fail", "skip")
 
 
 class ConfigError(RevisionistError):
@@ -29,11 +40,19 @@ class PathsConfig:
 
 
 @dataclass(frozen=True)
+class ScrubConfig:
+    rules: RuleSet = field(default_factory=RuleSet)
+    messages: bool = True
+    binary: str = "fail"
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     source: SourceConfig
     output: OutputConfig
     paths: PathsConfig = field(default_factory=PathsConfig)
+    scrub: ScrubConfig = field(default_factory=ScrubConfig)
 
 
 def load(path: Path) -> Config:
@@ -50,7 +69,7 @@ def load(path: Path) -> Config:
 
 def parse(data: dict[str, Any], path: Path) -> Config:
     base = path.parent
-    _check_keys(data, "", {"source", "output", "paths"})
+    _check_keys(data, "", {"source", "output", "paths", "scrub"})
     source = _table(data, "source", required=True)
     _check_keys(source, "source", {"repo", "branch"})
     output = _table(data, "output", required=True)
@@ -65,6 +84,7 @@ def parse(data: dict[str, Any], path: Path) -> Config:
             repo=_path(base, _value(output, "output", "repo", str, required=True)),
         ),
         paths=_paths(_table(data, "paths")),
+        scrub=_scrub(_table(data, "scrub"), base),
     )
     _check_locations(config)
     return config
@@ -79,6 +99,53 @@ def _paths(table: dict[str, Any]) -> PathsConfig:
     except PatternError as e:
         raise ConfigError(f"paths.exclude: {e}") from e
     return PathsConfig(exclude=matcher, follow_content=True if follow is None else follow)
+
+
+def _scrub(table: dict[str, Any], base: Path) -> ScrubConfig:
+    _check_keys(table, "scrub", {"replacement", "rule_files", "messages", "binary", "rules"})
+    default = _value(table, "scrub", "replacement", str)
+    default = (DEFAULT_REPLACEMENT if default is None else default).encode()
+    binary = _value(table, "scrub", "binary", str) or "fail"
+    if binary not in BINARY_MODES:
+        raise ConfigError(f"scrub.binary must be one of {', '.join(BINARY_MODES)}")
+    messages = _value(table, "scrub", "messages", bool)
+    try:
+        rules = [
+            _inline_rule(entry, index, default)
+            for index, entry in enumerate(_value(table, "scrub", "rules", list) or [])
+        ]
+        for name in _strings(table, "scrub", "rule_files"):
+            rules += parse_rule_file(_path(base, name), default)
+    except RuleError as e:
+        raise ConfigError(str(e)) from None
+    ids = [rule.id for rule in rules]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ConfigError(f"duplicate scrub rule id: {', '.join(duplicates)}")
+    return ScrubConfig(
+        rules=RuleSet(tuple(rules)),
+        messages=True if messages is None else messages,
+        binary=binary,
+    )
+
+
+def _inline_rule(entry: Any, index: int, default: bytes) -> Rule:
+    section = f"scrub.rules[{index}]"
+    if not isinstance(entry, dict):
+        raise ConfigError(f"{section} must be a table")
+    _check_keys(entry, section, {"id", "literal", "regex", "replacement"})
+    rule_id = _value(entry, section, "id", str, required=True)
+    assert rule_id is not None
+    literal = _value(entry, section, "literal", str)
+    regex = _value(entry, section, "regex", str)
+    if (literal is None) == (regex is None):
+        raise ConfigError(f"{section} needs exactly one of literal or regex")
+    replacement = _value(entry, section, "replacement", str)
+    chosen = default if replacement is None else replacement.encode()
+    if literal is not None:
+        return literal_rule(rule_id, literal.encode(), chosen)
+    assert regex is not None
+    return regex_rule(rule_id, regex.encode(), chosen)
 
 
 def ensure_outside(path: Path, *roots: Path) -> None:

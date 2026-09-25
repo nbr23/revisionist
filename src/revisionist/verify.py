@@ -7,6 +7,7 @@ from revisionist.gitio import (
     EMPTY_BLOB,
     GITLINK_MODE,
     GitError,
+    all_objects,
     git,
     git_dir,
     git_ok,
@@ -15,6 +16,7 @@ from revisionist.gitio import (
 )
 from revisionist.history import History
 from revisionist.paths import PathMatcher
+from revisionist.scrub import Rule, is_binary
 
 LEFTOVERS = ("filter-repo", "FETCH_HEAD", "ORIG_HEAD")
 
@@ -37,6 +39,7 @@ def verify(repo: Path, config: Config, history: History) -> list[Violation]:
         *_leftovers(repo),
         *_excluded_paths(repo, config.paths.exclude),
         *_excluded_content(repo, config, history),
+        *_secrets(repo, config),
     ]
 
 
@@ -107,6 +110,42 @@ def _excluded_content(repo: Path, config: Config, history: History) -> list[Viol
         Violation("content", f"blob {oid} from an excluded path is present")
         for oid in sorted(present & forbidden)
     ]
+
+
+def _secrets(repo: Path, config: Config) -> list[Violation]:
+    scrub = config.scrub
+    if not scrub.rules:
+        return []
+    violations = []
+    for oid, kind, data in all_objects(repo):
+        if kind in ("commit", "tag") and not scrub.messages:
+            continue
+        if kind == "blob" and scrub.binary == "skip" and is_binary(data):
+            continue
+        texts = _tree_names(data) if kind == "tree" else [data]
+        for rule in scrub.rules.rules:
+            if any(_leaks(rule, text) for text in texts):
+                violations.append(
+                    Violation("secrets", f"{kind} {oid} matches scrub rule {rule.id}")
+                )
+    return sorted(violations, key=lambda v: v.detail)
+
+
+def _leaks(rule: Rule, data: bytes) -> bool:
+    if rule.regex is None:
+        return rule.pattern in data
+    return any(m.group() != m.expand(rule.replacement) for m in rule.regex.finditer(data))
+
+
+def _tree_names(data: bytes) -> list[bytes]:
+    names = []
+    index = 0
+    while index < len(data):
+        space = data.index(b" ", index)
+        nul = data.index(b"\0", space)
+        names.append(data[space + 1 : nul])
+        index = nul + 21
+    return names
 
 
 def _display(path: bytes) -> str:
