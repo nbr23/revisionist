@@ -62,6 +62,16 @@ class TrufflehogConfig:
 
 
 @dataclass(frozen=True)
+class MessagesConfig:
+    overrides: Path | None = None
+
+
+@dataclass(frozen=True)
+class IdentityConfig:
+    mailmap: Path | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     source: SourceConfig
@@ -70,6 +80,8 @@ class Config:
     scrub: ScrubConfig = field(default_factory=ScrubConfig)
     trufflehog: TrufflehogConfig = field(default_factory=TrufflehogConfig)
     time: Policy | None = None
+    messages: MessagesConfig = field(default_factory=MessagesConfig)
+    identity: IdentityConfig = field(default_factory=IdentityConfig)
 
 
 def load(path: Path) -> Config:
@@ -86,7 +98,11 @@ def load(path: Path) -> Config:
 
 def parse(data: dict[str, Any], path: Path) -> Config:
     base = path.parent
-    _check_keys(data, "", {"source", "output", "paths", "scrub", "trufflehog", "time"})
+    _check_keys(
+        data,
+        "",
+        {"source", "output", "paths", "scrub", "trufflehog", "time", "messages", "identity"},
+    )
     source = _table(data, "source", required=True)
     _check_keys(source, "source", {"repo", "branch"})
     output = _table(data, "output", required=True)
@@ -104,6 +120,8 @@ def parse(data: dict[str, Any], path: Path) -> Config:
         scrub=_scrub(_table(data, "scrub"), base),
         trufflehog=_trufflehog(data, base),
         time=_time(data),
+        messages=_messages(_table(data, "messages"), base),
+        identity=_identity(_table(data, "identity"), base),
     )
     _check_locations(config)
     return config
@@ -227,6 +245,23 @@ def _time(data: dict[str, Any]) -> Policy | None:
         raise ConfigError(str(e)) from None
 
 
+def _messages(table: dict[str, Any], base: Path) -> MessagesConfig:
+    _check_keys(table, "messages", {"overrides"})
+    overrides = _value(table, "messages", "overrides", str)
+    return MessagesConfig(overrides=_path(base, overrides) if overrides else None)
+
+
+def _identity(table: dict[str, Any], base: Path) -> IdentityConfig:
+    _check_keys(table, "identity", {"mailmap"})
+    name = _value(table, "identity", "mailmap", str)
+    if not name:
+        return IdentityConfig()
+    mailmap = _path(base, name)
+    if not mailmap.is_file():
+        raise ConfigError(f"identity.mailmap: file not found: {mailmap}")
+    return IdentityConfig(mailmap=mailmap)
+
+
 def _inline_rule(entry: Any, index: int, default: bytes) -> Rule:
     section = f"scrub.rules[{index}]"
     if not isinstance(entry, dict):
@@ -258,6 +293,9 @@ def _check_locations(config: Config) -> None:
         raise ConfigError("output.repo must differ from source.repo")
     if output.is_relative_to(source):
         raise ConfigError(f"output.repo {output} must not be inside source.repo {source}")
+    overrides = config.messages.overrides
+    if overrides and (overrides.is_relative_to(source) or overrides.is_relative_to(output)):
+        raise ConfigError(f"messages.overrides {overrides} must be outside both repositories")
 
 
 def _qualified(section: str, key: str) -> str:

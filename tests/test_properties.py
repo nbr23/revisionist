@@ -4,7 +4,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from builder import START, RepoBuilder, When, digest
+from builder import START, Person, RepoBuilder, When, digest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -29,6 +29,8 @@ PATHS = ["a.txt", "TODO.md", "src/TODO.md", "src/app.py", "notes/x.md", "notes/s
 CONTENTS = [b"", b"alpha\n", b"beta\n", b"private plans\n", b"token=" + SECRET + b"\n"]
 PATTERNS = ["TODO.md", "**/TODO.md", "notes", "notes/**/*.md", "*.txt", "src/*.py"]
 OFFSETS = ["+0000", "+0100", "+0545", "-1200"]
+PEOPLE = [Person("Ada Author", "ada@example.com"), Person("Old Name", "old@corp.example")]
+MAILMAP = "New Name <new@example.com> <old@corp.example>\n"
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,8 @@ class Scenario:
     scrub: bool
     clock: list[tuple[int, str, int]]
     time: TimeSpec | None
+    mailmap: bool
+    overrides: frozenset[int]
 
 
 changes = st.dictionaries(
@@ -86,6 +90,8 @@ scenarios = st.builds(
     scrub=st.booleans(),
     clock=st.lists(ticks, min_size=9, max_size=9),
     time=times,
+    mailmap=st.booleans(),
+    overrides=st.frozensets(st.integers(0, 7), max_size=3),
 )
 
 
@@ -101,7 +107,7 @@ def moments(scenario: Scenario) -> list[tuple[When, When | None]]:
     return result
 
 
-def build(repo: RepoBuilder, scenario: Scenario) -> None:
+def build(repo: RepoBuilder, scenario: Scenario) -> dict[int, tuple[str, str]]:
     clock = moments(scenario)
     when, authored = clock[0]
     repo.commit(
@@ -110,26 +116,49 @@ def build(repo: RepoBuilder, scenario: Scenario) -> None:
         when=when,
         author_when=authored,
     )
+    created = {}
     for index, op in enumerate(scenario.ops):
         when, authored = clock[index + 1]
+        person = PEOPLE[index % 2]
         match op:
             case ("commit", branch, files, leak):
                 if repo.tip(branch) is None:
                     repo.create_branch(branch)
-                repo.commit(
+                parent = repo.tip(branch)
+                assert parent
+                oid = repo.commit(
                     files,
                     branch=branch,
                     message=message(index, leak),
                     when=when,
                     author_when=authored,
+                    author=person,
                 )
+                created[index] = (oid, parent)
             case ("merge",):
                 side, main = repo.tip("side"), repo.tip("main")
                 assert main
                 if side and not git_ok("merge-base", "--is-ancestor", side, main, cwd=repo.path):
-                    repo.merge("side", message=message(index, False), when=when)
+                    oid = repo.merge(
+                        "side", message=message(index, False), when=when, author=person
+                    )
+                    created[index] = (oid, main)
             case ("tag", leak):
-                repo.tag(f"t{index}", message=message(index, leak), when=when)
+                repo.tag(f"t{index}", message=message(index, leak), when=when, tagger=person)
+    return created
+
+
+def override(index: int, parent: str) -> str:
+    return f"override {index}\n\nparent {parent}\nsecret {SECRET.decode()}\n"
+
+
+def write_overrides(path: Path, scenario: Scenario, created: dict[int, tuple[str, str]]) -> None:
+    entries = {
+        created[i][0]: {"message": override(i, created[i][1])}
+        for i in scenario.overrides
+        if i in created
+    }
+    path.write_text(json.dumps(entries))
 
 
 def blob_id(data: bytes) -> str:
@@ -191,11 +220,15 @@ def time_table(spec: TimeSpec | None) -> str:
 def write_config(root: Path, source: Path, output: Path, scenario: Scenario):
     path = root / f"{output.name}.toml"
     scrub = f'[[scrub.rules]]\nid = "secret"\nliteral = "{SECRET.decode()}"\n'
+    (root / "mailmap").write_text(MAILMAP)
+    identity = f'[identity]\nmailmap = "{root / "mailmap"}"\n'
     path.write_text(
         f'[source]\nrepo = "{source}"\nbranch = "main"\n[output]\nrepo = "{output}"\n'
         f"[paths]\nexclude = {json.dumps(scenario.patterns)}\n"
         f"follow_content = {str(scenario.follow).lower()}\n"
+        f'[messages]\noverrides = "{root / "messages.json"}"\n'
         + (scrub if scenario.scrub else "")
+        + (identity if scenario.mailmap else "")
         + time_table(scenario.time)
     )
     return config_module.load(path)
@@ -225,6 +258,20 @@ def assert_dates_applied(out: Path, commit_map: dict[str, str | None], dates: Ti
             )
 
 
+def assert_overrides_applied(
+    out: Path, scenario: Scenario, created: dict[int, tuple[str, str]], result: engine.RewriteResult
+) -> None:
+    for index in scenario.overrides & created.keys():
+        oid, parent = created[index]
+        new = result.commit_map.get(oid)
+        if new is None:
+            continue
+        expected = override(index, result.commit_map.get(parent) or parent).encode()
+        if scenario.scrub:
+            expected = expected.replace(SECRET, REPLACEMENT)
+        assert git("cat-file", "commit", new, cwd=out).split(b"\n\n", 1)[1] == expected
+
+
 def refs(repo: Path) -> str:
     return git("for-each-ref", "--format=%(refname) %(objectname)", cwd=repo).decode()
 
@@ -234,9 +281,10 @@ def test_rewrite_invariants(scenario: Scenario) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         repo = RepoBuilder(root / "source")
-        build(repo, scenario)
+        created = build(repo, scenario)
         before = digest(repo.path)
         config = write_config(root, repo.path, root / "out", scenario)
+        write_overrides(root / "messages.json", scenario, created)
 
         try:
             result = engine.rewrite(config)
@@ -263,6 +311,11 @@ def test_rewrite_invariants(scenario: Scenario) -> None:
 
         if result.dates is not None:
             assert_dates_applied(out, result.commit_map, result.dates)
+
+        assert_overrides_applied(out, scenario, created, result)
+        if scenario.mailmap:
+            leftovers = [oid for oid, kind, data in all_objects(out) if b"old@corp.example" in data]
+            assert leftovers == []
 
         again = write_config(root, out, root / "again", scenario)
         engine.rewrite(again)

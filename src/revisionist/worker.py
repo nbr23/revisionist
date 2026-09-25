@@ -1,5 +1,6 @@
 import contextlib
 import os
+import re
 import sys
 import tempfile
 from collections import Counter
@@ -15,6 +16,10 @@ from revisionist.paths import PathMatcher
 from revisionist.scrub import RuleSet, is_binary
 from revisionist.timeplan import TimePlan
 
+HASH = re.compile(rb"\b[0-9a-f]{7,40}\b")
+
+type Person = tuple[bytes, bytes]
+
 
 @dataclass(frozen=True)
 class Job:
@@ -24,6 +29,8 @@ class Job:
     rules: RuleSet = field(default_factory=RuleSet)
     scrub_messages: bool = True
     dates: TimePlan | None = None
+    messages: dict[str, bytes] = field(default_factory=dict)
+    identities: dict[Person, Person] = field(default_factory=dict)
     options: tuple[str, ...] = ()
 
 
@@ -34,6 +41,7 @@ class Events:
     binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]] = field(default_factory=dict)
     messages: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    overridden: list[str] = field(default_factory=list)
     hits: Counter[str] = field(default_factory=Counter)
 
 
@@ -134,18 +142,34 @@ class _Callbacks:
             if pending:
                 target[oid] = tuple(pending)
                 pending.clear()
+        override = self._job.messages.get(oid)
+        if override is not None:
+            commit.message = _translate(override, metadata)
+            self.events.overridden.append(oid)
         if self._scrub_message(commit):
             self.events.messages.append(oid)
+        commit.author_name, commit.author_email = self._person(
+            commit.author_name, commit.author_email
+        )
+        commit.committer_name, commit.committer_email = self._person(
+            commit.committer_name, commit.committer_email
+        )
         if self._job.dates is not None:
             planned = self._job.dates.commits[oid]
             commit.author_date = planned.author.encode()
             commit.committer_date = planned.committer.encode()
 
     def tag(self, tag: Any, metadata: dict[str, Any]) -> None:
+        tag.message = _translate(tag.message, metadata)
+        if tag.tagger_name is not None:
+            tag.tagger_name, tag.tagger_email = self._person(tag.tagger_name, tag.tagger_email)
         if self._job.dates is not None and tag.ref in self._job.dates.tags:
             tag.tagger_date = self._job.dates.tags[tag.ref].encode()
         if self._scrub_message(tag):
             self.events.tags.append(tag.ref.decode(errors="backslashreplace"))
+
+    def _person(self, name: bytes, email: bytes) -> Person:
+        return self._job.identities.get((name, email), (name, email))
 
     def _scrub_message(self, obj: Any) -> bool:
         if not (self._job.scrub_messages and self._job.rules):
@@ -153,6 +177,11 @@ class _Callbacks:
         obj.message, hits = self._job.rules.scrub(obj.message)
         self.events.hits.update(hits)
         return bool(hits)
+
+
+def _translate(message: bytes, metadata: dict[str, Any]) -> bytes:
+    rename = metadata["commit_rename_func"]
+    return HASH.sub(lambda match: rename(match.group()), message)
 
 
 def _filter(job: Job, callbacks: _Callbacks) -> str | None:

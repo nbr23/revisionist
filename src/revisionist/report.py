@@ -47,6 +47,18 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
             ],
         },
         "timestamps": _timestamps(result),
+        "review": {
+            "flagged": [
+                {
+                    "commit": flag.oid,
+                    "reviewed": flag.reviewed,
+                    "mentions": [_display(name) for name in flag.mentions],
+                }
+                for flag in result.flags
+            ],
+            "overridden": events.overridden,
+            "stale_overrides": result.stale_overrides,
+        },
         "trufflehog": {
             "findings": result.ingestion.findings,
             "warnings": list(result.ingestion.warnings),
@@ -88,6 +100,7 @@ def summary(result: RewriteResult) -> str:
             f"Timestamps: {len(timestamps['commits'])} commit(s) and "
             f"{len(timestamps['tags'])} tag(s) re-dated"
         )
+    lines.extend(_review_summary(result))
     if result.ingestion.findings or result.ingestion.warnings:
         lines.append(f"TruffleHog findings: {result.ingestion.findings}")
     if result.ingestion.warnings:
@@ -115,6 +128,23 @@ def _scrub_summary(result: RewriteResult) -> list[str]:
     if binary:
         lines.append(f"Binary files left unscrubbed: {len(binary)}")
         lines.extend(f"  {_display(path)}" for path in binary)
+    return lines
+
+
+def _review_summary(result: RewriteResult) -> list[str]:
+    lines = []
+    if result.flags:
+        pending = sum(1 for flag in result.flags if not flag.reviewed)
+        hint = "; run revisionist review" if pending else ""
+        lines.append(
+            f"Messages flagged for review: {len(result.flags)} ({pending} not yet reviewed{hint})"
+        )
+    if result.events.overridden:
+        lines.append(f"Messages overridden: {len(result.events.overridden)}")
+    if result.stale_overrides:
+        lines.append(
+            f"Warning: {result.stale_overrides} message override(s) name commits not in the source"
+        )
     return lines
 
 

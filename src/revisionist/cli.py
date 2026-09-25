@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from revisionist import config as config_module
-from revisionist import engine, report, trufflehog
+from revisionist import engine, report, review, trufflehog
 from revisionist import history as source_history
 from revisionist.config import Config, ensure_outside
 from revisionist.engine import RewriteResult
@@ -35,6 +35,11 @@ def _parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--report", type=Path, help="also write the full report as JSON")
     rewrite.set_defaults(handler=_rewrite)
 
+    edit = commands.add_parser("review", help="edit flagged commit messages in your editor")
+    edit.add_argument("--config", type=Path, required=True)
+    edit.add_argument("--all", action="store_true", help="also show commits already reviewed")
+    edit.set_defaults(handler=_review)
+
     check = commands.add_parser("verify", help="check a rewritten repository")
     check.add_argument("--config", type=Path, required=True)
     check.add_argument("--repo", type=Path, help="repository to check (default: output.repo)")
@@ -62,6 +67,17 @@ def _rewrite(args: argparse.Namespace) -> int:
     except engine.VerificationFailed as e:
         result = e.result
     return _finish(result, args.report)
+
+
+def _review(args: argparse.Namespace) -> int:
+    config = _load(args)
+    path = config.messages.overrides
+    if path is None:
+        raise RevisionistError("review needs messages.overrides in the config")
+    result = engine.plan(config)
+    rules = result.ingestion.rules if config.scrub.messages else None
+    print(review.edit(path, result.history, result.flags, rules, args.all))
+    return 0
 
 
 def _finish(result: RewriteResult, report_path: Path | None) -> int:

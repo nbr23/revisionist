@@ -26,6 +26,7 @@ class Commit:
     committer: Ident
     message: bytes
     changes: tuple[Change, ...]
+    encoding: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ def _commits(repo: Path, ref: str, cat: CatFile) -> list[Commit]:
                 committer=raw.committer,
                 message=raw.message,
                 changes=_changes(repo, oid, parents[0] if parents else None),
+                encoding=raw.encoding,
             )
         )
     return commits

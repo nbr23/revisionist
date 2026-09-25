@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,7 +10,9 @@ from revisionist.gitio import (
     CatFile,
     GitError,
     Ident,
+    RawTag,
     all_objects,
+    check_mailmap,
     git,
     git_dir,
     git_ok,
@@ -50,6 +53,7 @@ def verify(
         *_excluded_content(repo, config, history),
         *_secrets(repo, config, rules),
         *_times(repo, config, history),
+        *_mailmap(repo, config),
         *_rescan(repo, config, history),
     ]
 
@@ -153,12 +157,8 @@ def _times(repo: Path, config: Config, history: History) -> list[Violation]:
     )
     found: list[str] = []
     committed: dict[str, int] = {}
-    commits = git("rev-list", "--reverse", "--topo-order", "--all", cwd=repo).decode().split()
-    listing = git(
-        "for-each-ref", "--format=%(objecttype) %(objectname) %(refname)", "refs/tags", cwd=repo
-    )
     with CatFile(repo) as cat:
-        for oid in commits:
+        for oid in _commits(repo):
             raw = parse_commit(cat.read(oid)[1])
             found += _stamp(policy, cap, f"commit {oid} author", raw.author)
             found += _stamp(policy, cap, f"commit {oid} committer", raw.committer)
@@ -168,11 +168,7 @@ def _times(repo: Path, config: Config, history: History) -> list[Violation]:
                 if raw.committer.timestamp < committed[parent]:
                     found.append(f"commit {oid} committer date is earlier than parent {parent}")
             committed[oid] = raw.committer.timestamp
-        for line in listing.decode(errors="backslashreplace").splitlines():
-            kind, oid, ref = line.split(" ", 2)
-            if kind != "tag":
-                continue
-            tag = parse_tag(cat.read(oid)[1])
+        for ref, tag in _tags(repo, cat):
             if tag.tagger is None:
                 continue
             found += _stamp(policy, cap, f"tag {ref} tagger", tag.tagger)
@@ -180,6 +176,47 @@ def _times(repo: Path, config: Config, history: History) -> list[Violation]:
             if target is not None and tag.tagger.timestamp < target:
                 found.append(f"tag {ref} tagger date is earlier than its target's committer date")
     return [Violation("time", detail) for detail in found]
+
+
+def _mailmap(repo: Path, config: Config) -> list[Violation]:
+    mailmap = config.identity.mailmap
+    if mailmap is None:
+        return []
+    users: dict[tuple[bytes, bytes], list[str]] = {}
+    with CatFile(repo) as cat:
+        for oid in _commits(repo):
+            raw = parse_commit(cat.read(oid)[1])
+            for role, ident in (("author", raw.author), ("committer", raw.committer)):
+                users.setdefault((ident.name, ident.email), []).append(f"commit {oid} {role}")
+        for ref, tag in _tags(repo, cat):
+            if tag.tagger is not None:
+                users.setdefault((tag.tagger.name, tag.tagger.email), []).append(
+                    f"tag {ref} tagger"
+                )
+    people = list(users)
+    return [
+        Violation(
+            "mailmap",
+            f"{users[person][0]} is not canonical under the mailmap "
+            f"({len(users[person])} object(s))",
+        )
+        for person, mapped in zip(people, check_mailmap(mailmap, people))
+        if mapped is not None
+    ]
+
+
+def _commits(repo: Path) -> list[str]:
+    return git("rev-list", "--reverse", "--topo-order", "--all", cwd=repo).decode().split()
+
+
+def _tags(repo: Path, cat: CatFile) -> Iterator[tuple[str, RawTag]]:
+    listing = git(
+        "for-each-ref", "--format=%(objecttype) %(objectname) %(refname)", "refs/tags", cwd=repo
+    )
+    for line in listing.decode(errors="backslashreplace").splitlines():
+        kind, oid, ref = line.split(" ", 2)
+        if kind == "tag":
+            yield ref, parse_tag(cat.read(oid)[1])
 
 
 def _stamp(policy: Policy, cap: int, label: str, ident: Ident) -> list[str]:

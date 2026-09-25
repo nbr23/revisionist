@@ -125,3 +125,29 @@ def test_config_without_time_section(tmp_path: Path) -> None:
 def test_invalid_time_sections_are_rejected(tmp_path: Path, body: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         load(write(tmp_path, BASE + body + "\n"))
+
+
+def test_messages_and_identity_sections(tmp_path: Path) -> None:
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf" / "mailmap").write_text("A <a@x> <b@x>\n")
+    text = (
+        '[source]\nrepo = "../s"\n[output]\nrepo = "../o"\n'
+        '[messages]\noverrides = "messages.json"\n[identity]\nmailmap = "mailmap"\n'
+    )
+    config = load(write(tmp_path, text))
+    assert config.messages.overrides == tmp_path / "conf" / "messages.json"
+    assert config.identity.mailmap == tmp_path / "conf" / "mailmap"
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[messages]\noverrides = "../s/messages.json"', "must be outside both repositories"),
+        ('[messages]\noverrides = "../o/messages.json"', "must be outside both repositories"),
+        ('[identity]\nmailmap = "missing"', "identity.mailmap: file not found"),
+        ('[messages]\nfile = "x"', "unknown config key: messages.file"),
+    ],
+)
+def test_invalid_messages_and_identity_sections(tmp_path: Path, body: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load(write(tmp_path, '[source]\nrepo = "../s"\n[output]\nrepo = "../o"\n' + body + "\n"))

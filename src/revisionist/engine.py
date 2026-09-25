@@ -6,10 +6,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from revisionist import history as source_history
-from revisionist import paths, timeplan, trufflehog, worker
+from revisionist import paths, review, timeplan, trufflehog, worker
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
-from revisionist.gitio import git, git_dir
+from revisionist.gitio import check_mailmap, git, git_dir
 from revisionist.history import History
 from revisionist.paths import DroppedPath
 from revisionist.timeplan import TimePlan
@@ -32,6 +32,8 @@ class RewriteResult:
     ingestion: trufflehog.Ingestion
     violations: tuple[Violation, ...]
     dates: TimePlan | None = None
+    flags: tuple[review.Flag, ...] = ()
+    stale_overrides: int = 0
 
 
 class VerificationFailed(RevisionistError):
@@ -85,8 +87,9 @@ def _make_staging(output: Path) -> Path:
 def _build(
     config: Config, history: History, ingestion: trufflehog.Ingestion, staging: Path
 ) -> RewriteResult:
+    overrides = review.load(config.messages.overrides)
     _populate(history, staging)
-    job = _job(config, history, ingestion, staging)
+    job = _job(config, history, ingestion, staging, overrides)
     outcome = worker.run(job)
     if outcome.error:
         raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
@@ -98,16 +101,32 @@ def _build(
     _clean(staging)
     violations = tuple(verify(staging, config, history, ingestion.rules))
     dropped = _dropped(config, history, outcome.events)
+    flags = review.flag(history, commit_map, dropped, outcome.events.scrubbed, overrides)
+    known = {commit.oid for commit in history.commits}
     return RewriteResult(
-        staging, history, commit_map, dropped, outcome.events, ingestion, violations, job.dates
+        staging,
+        history,
+        commit_map,
+        dropped,
+        outcome.events,
+        ingestion,
+        violations,
+        job.dates,
+        flags,
+        sum(1 for oid in overrides if oid not in known),
     )
 
 
 def _job(
-    config: Config, history: History, ingestion: trufflehog.Ingestion, staging: Path
+    config: Config,
+    history: History,
+    ingestion: trufflehog.Ingestion,
+    staging: Path,
+    overrides: review.Overrides,
 ) -> worker.Job:
     matcher = config.paths.exclude
     blobs = paths.excluded_blobs(history.commits, matcher) if config.paths.follow_content else ()
+    known = {commit.oid for commit in history.commits}
     return worker.Job(
         repo=staging,
         exclude=matcher,
@@ -115,7 +134,27 @@ def _job(
         rules=ingestion.rules,
         scrub_messages=config.scrub.messages,
         dates=timeplan.plan(history.commits, history.tags, config.time) if config.time else None,
+        messages={
+            oid: message.encode()
+            for oid, message in overrides.items()
+            if message is not None and oid in known
+        },
+        identities=_identities(config, history),
     )
+
+
+def _identities(config: Config, history: History) -> dict[worker.Person, worker.Person]:
+    mailmap = config.identity.mailmap
+    if mailmap is None:
+        return {}
+    people = {(i.name, i.email) for c in history.commits for i in (c.author, c.committer)}
+    people |= {(t.tagger.name, t.tagger.email) for t in history.tags if t.tagger}
+    ordered = sorted(people)
+    return {
+        person: mapped
+        for person, mapped in zip(ordered, check_mailmap(mailmap, ordered))
+        if mapped is not None
+    }
 
 
 def _binary_failure(binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]]) -> str:

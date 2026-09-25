@@ -1,6 +1,7 @@
 import os
 import subprocess
-from collections.abc import Iterator, Mapping
+import tempfile
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -37,6 +38,39 @@ def git_ok(*args: Arg, cwd: Path) -> bool:
 
 def git_dir(repo: Path) -> Path:
     return Path(os.fsdecode(git("rev-parse", "--absolute-git-dir", cwd=repo).strip()))
+
+
+def git_editor(cwd: Path) -> str:
+    return os.fsdecode(git("var", "GIT_EDITOR", cwd=cwd).strip())
+
+
+def check_mailmap(
+    mailmap: Path, idents: Sequence[tuple[bytes, bytes]]
+) -> list[tuple[bytes, bytes] | None]:
+    if not idents:
+        return []
+    contacts = b"".join(
+        (b"%s <%s>\n" % (name, email)) if name else (b"<%s>\n" % email) for name, email in idents
+    )
+    with tempfile.TemporaryDirectory(prefix="revisionist-mailmap-") as tmp:
+        root = Path(tmp)
+        git("init", "-q", "--bare", ".", cwd=root)
+        output = git(
+            "-c",
+            f"mailmap.file={mailmap}",
+            "-c",
+            "mailmap.blob=",
+            "check-mailmap",
+            "--stdin",
+            cwd=root,
+            input=contacts,
+        )
+    mapped = []
+    for (name, email), line in zip(idents, output.split(b"\n"), strict=False):
+        lt = line.rindex(b"<")
+        result = (line[:lt].strip(), line[lt + 1 :].removesuffix(b">").strip())
+        mapped.append(None if result == (name.strip(), email.strip()) else result)
+    return mapped
 
 
 class CatFile:
