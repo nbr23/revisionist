@@ -1,9 +1,10 @@
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from revisionist.errors import RevisionistError
+from revisionist.paths import PathMatcher, PatternError, compile_patterns
 
 
 class ConfigError(RevisionistError):
@@ -22,10 +23,17 @@ class OutputConfig:
 
 
 @dataclass(frozen=True)
+class PathsConfig:
+    exclude: PathMatcher = field(default_factory=PathMatcher)
+    follow_content: bool = True
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     source: SourceConfig
     output: OutputConfig
+    paths: PathsConfig = field(default_factory=PathsConfig)
 
 
 def load(path: Path) -> Config:
@@ -42,7 +50,7 @@ def load(path: Path) -> Config:
 
 def parse(data: dict[str, Any], path: Path) -> Config:
     base = path.parent
-    _check_keys(data, "", {"source", "output"})
+    _check_keys(data, "", {"source", "output", "paths"})
     source = _table(data, "source", required=True)
     _check_keys(source, "source", {"repo", "branch"})
     output = _table(data, "output", required=True)
@@ -56,9 +64,21 @@ def parse(data: dict[str, Any], path: Path) -> Config:
         output=OutputConfig(
             repo=_path(base, _value(output, "output", "repo", str, required=True)),
         ),
+        paths=_paths(_table(data, "paths")),
     )
     _check_locations(config)
     return config
+
+
+def _paths(table: dict[str, Any]) -> PathsConfig:
+    _check_keys(table, "paths", {"exclude", "follow_content"})
+    patterns = _strings(table, "paths", "exclude")
+    follow = _value(table, "paths", "follow_content", bool)
+    try:
+        matcher = compile_patterns(patterns)
+    except PatternError as e:
+        raise ConfigError(f"paths.exclude: {e}") from e
+    return PathsConfig(exclude=matcher, follow_content=True if follow is None else follow)
 
 
 def ensure_outside(path: Path, *roots: Path) -> None:
@@ -108,6 +128,13 @@ def _value[T](
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
         raise ConfigError(f"{_qualified(section, key)} must be of type {kind.__name__}")
     return value
+
+
+def _strings(table: dict[str, Any], section: str, key: str) -> tuple[str, ...]:
+    values = _value(table, section, key, list) or []
+    if not all(isinstance(v, str) for v in values):
+        raise ConfigError(f"{_qualified(section, key)} must be a list of strings")
+    return tuple(values)
 
 
 def _path(base: Path, value: str | None) -> Path:

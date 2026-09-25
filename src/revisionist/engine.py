@@ -2,15 +2,16 @@ import os
 import secrets
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from revisionist import history as source_history
-from revisionist import worker
+from revisionist import paths, worker
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
 from revisionist.gitio import git, git_dir
 from revisionist.history import History
+from revisionist.paths import DroppedPath
 from revisionist.verify import Violation, verify
 
 NULL_OID = "0" * 40
@@ -20,18 +21,19 @@ class EngineError(RevisionistError):
     pass
 
 
-class VerificationFailed(RevisionistError):
-    def __init__(self, violations: tuple[Violation, ...]) -> None:
-        super().__init__(f"verification failed with {len(violations)} violation(s)")
-        self.violations = violations
-
-
 @dataclass(frozen=True)
 class RewriteResult:
     output: Path | None
     history: History
     commit_map: dict[str, str | None]
+    dropped: dict[str, tuple[DroppedPath, ...]]
     violations: tuple[Violation, ...]
+
+
+class VerificationFailed(RevisionistError):
+    def __init__(self, result: RewriteResult) -> None:
+        super().__init__(f"verification failed with {len(result.violations)} violation(s)")
+        self.result = result
 
 
 def rewrite(config: Config) -> RewriteResult:
@@ -42,19 +44,19 @@ def rewrite(config: Config) -> RewriteResult:
     try:
         result = _build(config, history, staging)
         if result.violations:
-            raise VerificationFailed(result.violations)
+            raise VerificationFailed(replace(result, output=None))
         os.replace(staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return RewriteResult(output, history, result.commit_map, ())
+    return replace(result, output=output)
 
 
 def plan(config: Config) -> RewriteResult:
     history = source_history.read(config.source.repo, config.source.branch)
     with tempfile.TemporaryDirectory(prefix="revisionist-plan-") as tmp:
         result = _build(config, history, Path(tmp))
-    return RewriteResult(None, history, result.commit_map, result.violations)
+    return replace(result, output=None)
 
 
 def _check_output(output: Path) -> None:
@@ -76,13 +78,39 @@ def _make_staging(output: Path) -> Path:
 
 def _build(config: Config, history: History, staging: Path) -> RewriteResult:
     _populate(history, staging)
-    outcome = worker.run(worker.Job(repo=staging))
+    outcome = worker.run(_job(config, history, staging))
     if outcome.error:
         raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
     commit_map = _read_commit_map(staging)
+    if not any(commit_map.values()):
+        raise EngineError(f"every commit on {history.branch} would be pruned; nothing to write")
     _clean(staging)
     violations = tuple(verify(staging, config, history))
-    return RewriteResult(staging, history, commit_map, violations)
+    dropped = _dropped(config, history, outcome)
+    return RewriteResult(staging, history, commit_map, dropped, violations)
+
+
+def _job(config: Config, history: History, staging: Path) -> worker.Job:
+    matcher = config.paths.exclude
+    blobs = paths.excluded_blobs(history.commits, matcher) if config.paths.follow_content else ()
+    return worker.Job(
+        repo=staging,
+        exclude=matcher,
+        excluded_blobs=frozenset(blob.encode() for blob in blobs),
+    )
+
+
+def _dropped(
+    config: Config, history: History, outcome: worker.Outcome
+) -> dict[str, tuple[DroppedPath, ...]]:
+    by_pattern = paths.dropped_by_pattern(history.commits, config.paths.exclude)
+    dropped = {}
+    for commit in history.commits:
+        entries = [DroppedPath(p, "pattern") for p in by_pattern.get(commit.oid, ())]
+        entries += [DroppedPath(p, "content") for p in outcome.content_drops.get(commit.oid, ())]
+        if entries:
+            dropped[commit.oid] = tuple(entries)
+    return dropped
 
 
 def _populate(history: History, staging: Path) -> None:

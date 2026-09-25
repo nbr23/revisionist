@@ -219,7 +219,7 @@ def test_verification_failure_removes_staging(
     monkeypatch.setattr(engine, "verify", lambda *args: [Violation("test", "forced")])
     with pytest.raises(VerificationFailed) as raised:
         engine.rewrite(config)
-    assert raised.value.violations == (Violation("test", "forced"),)
+    assert raised.value.result.violations == (Violation("test", "forced"),)
     assert staging_dirs(tmp_path) == []
     assert not config.output.repo.exists()
 

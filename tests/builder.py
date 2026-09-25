@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from revisionist.gitio import git, git_ok
+from revisionist.gitio import GITLINK_MODE, git, git_ok, tree_entries
 
 START = 1_704_110_400
 
@@ -86,15 +86,10 @@ class RepoBuilder:
         return self.git("rev-parse", "--verify", f"{name}^{{commit}}").strip().decode()
 
     def tree_of(self, commit: str) -> dict[bytes, Entry]:
-        listing = self.git("ls-tree", "-r", "-z", "--full-tree", commit)
-        entries = {}
-        for record in listing.split(b"\0"):
-            if not record:
-                continue
-            meta, path = record.split(b"\t", 1)
-            mode, kind, oid = meta.decode().split()
-            entries[path] = (mode, kind, oid)
-        return entries
+        return {
+            path: (mode, "commit" if mode == GITLINK_MODE else "blob", oid)
+            for mode, oid, path in tree_entries(self.path, commit)
+        }
 
     def commit(
         self,

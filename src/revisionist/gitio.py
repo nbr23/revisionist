@@ -9,6 +9,9 @@ from revisionist.errors import RevisionistError
 
 type Arg = str | bytes | os.PathLike[str]
 
+EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+GITLINK_MODE = "160000"
+
 
 class GitError(RevisionistError):
     pass
@@ -86,6 +89,24 @@ def all_objects(repo: Path) -> Iterator[tuple[str, str, bytes]]:
         proc.stdout.close()
         if proc.wait() != 0:
             raise GitError(f"git cat-file --batch-all-objects failed in {repo}")
+
+
+def object_ids(repo: Path) -> Iterator[tuple[str, str]]:
+    listing = git(
+        "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)", cwd=repo
+    )
+    for line in listing.decode().splitlines():
+        oid, kind = line.split()
+        yield oid, kind
+
+
+def tree_entries(repo: Path, tree: str) -> Iterator[tuple[str, str, bytes]]:
+    listing = git("ls-tree", "-r", "-z", "--full-tree", tree, cwd=repo)
+    for record in listing.split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            mode, _, oid = meta.decode().split()
+            yield mode, oid, path
 
 
 @dataclass(frozen=True)

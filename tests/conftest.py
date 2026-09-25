@@ -4,9 +4,19 @@ from pathlib import Path
 
 import pytest
 from builder import RepoBuilder
+from hypothesis import HealthCheck, settings
 
 from revisionist import config as config_module
 from revisionist.config import Config
+
+settings.register_profile(
+    "dev",
+    max_examples=15,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+)
+settings.register_profile("thorough", parent=settings.get_profile("dev"), max_examples=200)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 @pytest.fixture(autouse=True, scope="session")

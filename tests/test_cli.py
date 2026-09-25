@@ -19,8 +19,9 @@ def config(source: RepoBuilder, write_config: Callable[..., Config]) -> Config:
 def test_rewrite_then_verify(config: Config, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["rewrite", "--config", str(config.path)]) == 0
     out = capsys.readouterr().out
-    assert f"Rewrote main into {config.output.repo}" in out
-    assert "Commits: 2 in, 2 out, 0 pruned" in out
+    assert f"Output: {config.output.repo}\n" in out
+    assert "Commits: 2 in, 2 out, 0 pruned\n" in out
+    assert "Verification: passed\n" in out
 
     assert main(["verify", "--config", str(config.path)]) == 0
     assert capsys.readouterr().out == "Verification passed\n"
