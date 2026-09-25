@@ -52,6 +52,7 @@ def verify(
         *_excluded_paths(repo, config.paths.exclude),
         *_excluded_content(repo, config, history),
         *_secrets(repo, config, rules),
+        *_ref_names(repo, rules),
         *_times(repo, config, history),
         *_mailmap(repo, config),
         *_rescan(repo, config, history),
@@ -142,6 +143,19 @@ def _secrets(repo: Path, config: Config, rules: RuleSet) -> list[Violation]:
             if any(_leaks(rule, text) for text in texts):
                 violations.append(
                     Violation("secrets", f"{kind} {oid} matches scrub rule {rule.id}")
+                )
+    return sorted(violations, key=lambda v: v.detail)
+
+
+def _ref_names(repo: Path, rules: RuleSet) -> list[Violation]:
+    listing = git("for-each-ref", "--format=%(objectname) %(refname)", cwd=repo)
+    violations = []
+    for line in listing.splitlines():
+        oid, ref = line.split(b" ", 1)
+        for rule in rules.rules:
+            if _leaks(rule, ref):
+                violations.append(
+                    Violation("secrets", f"ref to {oid.decode()} matches scrub rule {rule.id}")
                 )
     return sorted(violations, key=lambda v: v.detail)
 

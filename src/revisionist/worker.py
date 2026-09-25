@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import tempfile
+import traceback
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -201,4 +202,7 @@ def _filter(job: Job, callbacks: _Callbacks) -> str | None:
         return f"git-filter-repo exited: {e.code}"
     except RevisionistError as e:
         return str(e)
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return f"{type(e).__name__}: {e}"
     return None

@@ -111,3 +111,13 @@ def _apply(rule: Rule, data: bytes) -> tuple[bytes, int]:
 
 def is_binary(data: bytes) -> bool:
     return b"\0" in data[:BINARY_WINDOW]
+
+
+def display(name: bytes, rules: RuleSet) -> str:
+    text = rules.scrub(name)[0].decode("utf-8", "backslashreplace")
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def redact(text: str, rules: RuleSet) -> str:
+    data = rules.scrub(text.encode("utf-8", "surrogateescape"))[0]
+    return data.decode("utf-8", "backslashreplace")

@@ -9,7 +9,7 @@ from typing import Any
 from revisionist.config import Config, TrufflehogConfig
 from revisionist.errors import RevisionistError
 from revisionist.history import History
-from revisionist.scrub import Rule, RuleSet, literal_rule
+from revisionist.scrub import Rule, RuleSet, literal_rule, redact
 
 
 class TrufflehogError(RevisionistError):
@@ -109,15 +109,18 @@ def ingest(config: Config, history: History) -> Ingestion:
         findings += scan(history.repo, history.branch, settings)
     if settings.verified_only:
         findings = [f for f in findings if f.verified]
+    rules, warnings = _rules(findings, config.scrub.replacement, settings.min_length)
+    ruleset = RuleSet((*base.rules, *rules))
     composite = [f for f in findings if f.composite]
     if composite and not settings.allow_composite:
-        raise TrufflehogError(_composite_failure(composite))
-    rules, warnings = _rules(findings, config.scrub.replacement, settings.min_length)
-    return Ingestion(RuleSet((*base.rules, *rules)), len(findings), tuple(warnings))
+        raise TrufflehogError(_composite_failure(composite, ruleset))
+    return Ingestion(ruleset, len(findings), tuple(warnings))
 
 
-def _composite_failure(findings: Iterable[Finding]) -> str:
-    locations = sorted({f"  {f.detector} finding in {f.location()}" for f in findings})
+def _composite_failure(findings: Iterable[Finding], rules: RuleSet) -> str:
+    locations = sorted(
+        {redact(f"  {f.detector} finding in {f.location()}", rules) for f in findings}
+    )
     return "\n".join(
         [
             "trufflehog findings have a composite value and no SecretParts, so parts of the",

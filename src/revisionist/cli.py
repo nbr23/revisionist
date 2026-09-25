@@ -9,15 +9,19 @@ from revisionist import history as source_history
 from revisionist.config import Config, ensure_outside
 from revisionist.engine import RewriteResult
 from revisionist.errors import RevisionistError
+from revisionist.scrub import RuleSet, redact
 from revisionist.verify import Violation, verify
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    rules = RuleSet()
     try:
-        return args.handler(args)
+        config = _load(args)
+        rules = config.scrub.rules
+        return args.handler(args, config)
     except RevisionistError as e:
-        print(f"revisionist: {e}", file=sys.stderr)
+        print(f"revisionist: {redact(str(e), rules)}", file=sys.stderr)
         return 2
 
 
@@ -55,13 +59,11 @@ def _load(args: argparse.Namespace) -> Config:
     return config
 
 
-def _plan(args: argparse.Namespace) -> int:
-    config = _load(args)
+def _plan(args: argparse.Namespace, config: Config) -> int:
     return _finish(engine.plan(config), args.report)
 
 
-def _rewrite(args: argparse.Namespace) -> int:
-    config = _load(args)
+def _rewrite(args: argparse.Namespace, config: Config) -> int:
     try:
         result = engine.rewrite(config)
     except engine.VerificationFailed as e:
@@ -69,8 +71,7 @@ def _rewrite(args: argparse.Namespace) -> int:
     return _finish(result, args.report)
 
 
-def _review(args: argparse.Namespace) -> int:
-    config = _load(args)
+def _review(args: argparse.Namespace, config: Config) -> int:
     path = config.messages.overrides
     if path is None:
         raise RevisionistError("review needs messages.overrides in the config")
@@ -87,19 +88,19 @@ def _finish(result: RewriteResult, report_path: Path | None) -> int:
     return 1 if result.violations else 0
 
 
-def _verify(args: argparse.Namespace) -> int:
-    config = _load(args)
+def _verify(args: argparse.Namespace, config: Config) -> int:
     repo = (args.repo or config.output.repo).resolve()
     history = source_history.read(config.source.repo, config.source.branch)
-    violations = verify(repo, config, history, trufflehog.ingest(config, history).rules)
+    rules = trufflehog.ingest(config, history).rules
+    violations = verify(repo, config, history, rules)
     if violations:
-        _print_violations(violations)
+        _print_violations(violations, rules)
         return 1
     print("Verification passed")
     return 0
 
 
-def _print_violations(violations: Sequence[Violation]) -> None:
+def _print_violations(violations: Sequence[Violation], rules: RuleSet) -> None:
     print(f"Verification failed with {len(violations)} violation(s):", file=sys.stderr)
     for violation in violations:
-        print(f"  {violation}", file=sys.stderr)
+        print(f"  {redact(str(violation), rules)}", file=sys.stderr)

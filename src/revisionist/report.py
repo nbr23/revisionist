@@ -6,16 +6,14 @@ from typing import Any
 
 from revisionist.engine import RewriteResult
 from revisionist.gitio import Ident
+from revisionist.scrub import display, redact
 from revisionist.timeplan import Stamp
-
-
-def _display(path: bytes) -> str:
-    return path.decode("utf-8", "backslashreplace")
 
 
 def to_dict(result: RewriteResult) -> dict[str, Any]:
     history = result.history
     events = result.events
+    rules = result.ingestion.rules
     kept = sum(1 for new in result.commit_map.values() if new)
     return {
         "source": {"repo": str(history.repo), "branch": history.branch, "tip": history.tip},
@@ -27,23 +25,23 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
         },
         "commit_map": result.commit_map,
         "dropped_paths": [
-            {"commit": commit, "path": _display(entry.path), "reason": entry.reason}
+            {"commit": commit, "path": display(entry.path, rules), "reason": entry.reason}
             for commit, entries in result.dropped.items()
             for entry in entries
         ],
         "scrub": {
             "hits": dict(sorted(events.hits.items())),
             "scrubbed_paths": [
-                {"commit": commit, "path": _display(path)}
+                {"commit": commit, "path": display(path, rules)}
                 for commit, paths in events.scrubbed.items()
                 for path in paths
             ],
             "messages": events.messages,
-            "tags": events.tags,
+            "tags": [redact(tag, rules) for tag in events.tags],
             "binary_skipped": [
-                {"commit": commit, "path": _display(path), "rules": list(rules)}
+                {"commit": commit, "path": display(path, rules), "rules": list(ids)}
                 for commit, entries in events.binary.items()
-                for path, rules in entries
+                for path, ids in entries
             ],
         },
         "timestamps": _timestamps(result),
@@ -52,7 +50,7 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
                 {
                     "commit": flag.oid,
                     "reviewed": flag.reviewed,
-                    "mentions": [_display(name) for name in flag.mentions],
+                    "mentions": [display(name, rules) for name in flag.mentions],
                 }
                 for flag in result.flags
             ],
@@ -61,11 +59,13 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
         },
         "trufflehog": {
             "findings": result.ingestion.findings,
-            "warnings": list(result.ingestion.warnings),
+            "warnings": [redact(warning, rules) for warning in result.ingestion.warnings],
         },
         "verification": {
             "passed": not result.violations,
-            "violations": [{"check": v.check, "detail": v.detail} for v in result.violations],
+            "violations": [
+                {"check": v.check, "detail": redact(v.detail, rules)} for v in result.violations
+            ],
         },
     }
 
@@ -79,6 +79,7 @@ def write(result: RewriteResult, path: Path) -> None:
 
 def summary(result: RewriteResult) -> str:
     history = result.history
+    rules = result.ingestion.rules
     data = to_dict(result)
     commits = data["commits"]
     lines = [
@@ -92,7 +93,7 @@ def summary(result: RewriteResult) -> str:
     if counts:
         lines.append(f"Dropped paths: {len(counts)}")
         for (path, reason), count in sorted(counts.items()):
-            lines.append(f"  {_display(path)} (by {reason}, {count} commit(s))")
+            lines.append(f"  {display(path, rules)} (by {reason}, {count} commit(s))")
     lines.extend(_scrub_summary(result))
     timestamps = data["timestamps"]
     if timestamps["commits"] or timestamps["tags"]:
@@ -105,10 +106,10 @@ def summary(result: RewriteResult) -> str:
         lines.append(f"TruffleHog findings: {result.ingestion.findings}")
     if result.ingestion.warnings:
         lines.append(f"Warnings: {len(result.ingestion.warnings)}")
-        lines.extend(f"  {warning}" for warning in result.ingestion.warnings)
+        lines.extend(f"  {warning}" for warning in data["trufflehog"]["warnings"])
     if result.violations:
         lines.append(f"Verification: failed with {len(result.violations)} violation(s)")
-        lines.extend(f"  {violation}" for violation in result.violations)
+        lines.extend(f"  {redact(str(violation), rules)}" for violation in result.violations)
     else:
         lines.append("Verification: passed")
     return "\n".join(lines)
@@ -127,7 +128,7 @@ def _scrub_summary(result: RewriteResult) -> list[str]:
     binary = sorted({path for entries in events.binary.values() for path, _ in entries})
     if binary:
         lines.append(f"Binary files left unscrubbed: {len(binary)}")
-        lines.extend(f"  {_display(path)}" for path in binary)
+        lines.extend(f"  {display(path, result.ingestion.rules)}" for path in binary)
     return lines
 
 
@@ -152,6 +153,7 @@ def _timestamps(result: RewriteResult) -> dict[str, list[dict[str, Any]]]:
     dates = result.dates
     if dates is None:
         return {"commits": [], "tags": []}
+    rules = result.ingestion.rules
     commits = []
     for commit in result.history.commits:
         if not result.commit_map.get(commit.oid):
@@ -171,7 +173,7 @@ def _timestamps(result: RewriteResult) -> dict[str, list[dict[str, Any]]]:
     for tag in result.history.tags:
         stamp = dates.tags.get(os.fsencode(tag.name))
         if tag.tagger and stamp and Stamp(tag.tagger.timestamp, tag.tagger.offset) != stamp:
-            tags.append({"tag": tag.name, "tagger": _change(tag.tagger, stamp)})
+            tags.append({"tag": redact(tag.name, rules), "tagger": _change(tag.tagger, stamp)})
     return {"commits": commits, "tags": tags}
 
 

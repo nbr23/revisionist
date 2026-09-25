@@ -12,6 +12,7 @@ from revisionist.errors import RevisionistError
 from revisionist.gitio import check_mailmap, git, git_dir
 from revisionist.history import History
 from revisionist.paths import DroppedPath
+from revisionist.scrub import RuleSet, display, redact
 from revisionist.timeplan import TimePlan
 from revisionist.verify import Violation, verify
 
@@ -92,9 +93,9 @@ def _build(
     job = _job(config, history, ingestion, staging, overrides)
     outcome = worker.run(job)
     if outcome.error:
-        raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
+        raise EngineError(redact(f"{outcome.error}\n{outcome.log}".rstrip(), job.rules))
     if config.scrub.binary == "fail" and outcome.events.binary:
-        raise EngineError(_binary_failure(outcome.events.binary))
+        raise EngineError(_binary_failure(outcome.events.binary, job.rules))
     commit_map = _read_commit_map(staging)
     if not any(commit_map.values()):
         raise EngineError(f"every commit on {history.branch} would be pruned; nothing to write")
@@ -157,13 +158,15 @@ def _identities(config: Config, history: History) -> dict[worker.Person, worker.
     }
 
 
-def _binary_failure(binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]]) -> str:
+def _binary_failure(
+    binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]], rules: RuleSet
+) -> str:
     found: dict[bytes, set[str]] = {}
     for entries in binary.values():
         for path, rule_ids in entries:
             found.setdefault(path, set()).update(rule_ids)
     lines = [
-        f"  {path.decode('utf-8', 'backslashreplace')} (rules: {', '.join(sorted(ids))})"
+        f"  {display(path, rules)} (rules: {', '.join(sorted(ids))})"
         for path, ids in sorted(found.items())
     ]
     return "\n".join(

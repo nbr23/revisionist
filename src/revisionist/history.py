@@ -64,6 +64,8 @@ def read(repo: Path, branch: str | None) -> History:
     branch = branch or _head_branch(repo)
     ref = f"refs/heads/{branch}"
     if not git_ok("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=repo):
+        if not git("for-each-ref", "--count=1", "refs/heads", cwd=repo).strip():
+            raise HistoryError(f"source {repo} has no commits")
         raise HistoryError(f"branch {branch} not found in {repo}")
     tip = git("rev-parse", ref, cwd=repo).strip().decode()
     with CatFile(repo) as cat:

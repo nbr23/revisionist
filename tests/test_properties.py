@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from revisionist import config as config_module
-from revisionist import engine
+from revisionist import engine, report
 from revisionist.gitio import (
     EMPTY_BLOB,
     GITLINK_MODE,
@@ -308,6 +308,8 @@ def test_rewrite_invariants(scenario: Scenario) -> None:
 
         if scenario.scrub:
             assert [oid for oid, _, data in all_objects(out) if SECRET in data] == []
+            shown = json.dumps(report.to_dict(result)) + report.summary(result)
+            assert SECRET.decode() not in shown
 
         if result.dates is not None:
             assert_dates_applied(out, result.commit_map, result.dates)

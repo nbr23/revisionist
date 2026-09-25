@@ -12,7 +12,7 @@ from revisionist.errors import RevisionistError
 from revisionist.gitio import git_editor
 from revisionist.history import Commit, History
 from revisionist.paths import DroppedPath
-from revisionist.scrub import RuleSet
+from revisionist.scrub import RuleSet, display
 
 HEADER = "@@@ commit "
 INFO = "@@@"
@@ -200,8 +200,7 @@ def _current(override: str | None, original: str) -> str:
 
 def _info(flag: Flag, rules: RuleSet | None) -> tuple[str, ...]:
     def show(path: bytes) -> str:
-        text = (rules.scrub(path)[0] if rules else path).decode("utf-8", "backslashreplace")
-        return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+        return display(path, rules or RuleSet())
 
     lines = []
     if flag.dropped:
