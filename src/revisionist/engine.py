@@ -6,12 +6,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from revisionist import history as source_history
-from revisionist import paths, trufflehog, worker
+from revisionist import paths, timeplan, trufflehog, worker
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
 from revisionist.gitio import git, git_dir
 from revisionist.history import History
 from revisionist.paths import DroppedPath
+from revisionist.timeplan import TimePlan
 from revisionist.verify import Violation, verify
 
 NULL_OID = "0" * 40
@@ -30,6 +31,7 @@ class RewriteResult:
     events: worker.Events
     ingestion: trufflehog.Ingestion
     violations: tuple[Violation, ...]
+    dates: TimePlan | None = None
 
 
 class VerificationFailed(RevisionistError):
@@ -84,7 +86,8 @@ def _build(
     config: Config, history: History, ingestion: trufflehog.Ingestion, staging: Path
 ) -> RewriteResult:
     _populate(history, staging)
-    outcome = worker.run(_job(config, history, ingestion, staging))
+    job = _job(config, history, ingestion, staging)
+    outcome = worker.run(job)
     if outcome.error:
         raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
     if config.scrub.binary == "fail" and outcome.events.binary:
@@ -96,7 +99,7 @@ def _build(
     violations = tuple(verify(staging, config, history, ingestion.rules))
     dropped = _dropped(config, history, outcome.events)
     return RewriteResult(
-        staging, history, commit_map, dropped, outcome.events, ingestion, violations
+        staging, history, commit_map, dropped, outcome.events, ingestion, violations, job.dates
     )
 
 
@@ -111,6 +114,7 @@ def _job(
         excluded_blobs=frozenset(blob.encode() for blob in blobs),
         rules=ingestion.rules,
         scrub_messages=config.scrub.messages,
+        dates=timeplan.plan(history.commits, history.tags, config.time) if config.time else None,
     )
 
 

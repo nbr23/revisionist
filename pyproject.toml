@@ -5,6 +5,7 @@ description = "Rewrite one branch of a git repository into a new repository, dro
 requires-python = ">=3.12"
 dependencies = [
     "git-filter-repo==2.47.0",
+    "tzdata==2026.4",
 ]
 
 [project.scripts]

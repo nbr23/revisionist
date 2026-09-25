@@ -3,8 +3,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from revisionist import policy
 from revisionist.errors import RevisionistError
 from revisionist.paths import PathMatcher, PatternError, compile_patterns
+from revisionist.policy import Policy, PolicyError
 from revisionist.scrub import (
     Rule,
     RuleError,
@@ -67,6 +69,7 @@ class Config:
     paths: PathsConfig = field(default_factory=PathsConfig)
     scrub: ScrubConfig = field(default_factory=ScrubConfig)
     trufflehog: TrufflehogConfig = field(default_factory=TrufflehogConfig)
+    time: Policy | None = None
 
 
 def load(path: Path) -> Config:
@@ -83,7 +86,7 @@ def load(path: Path) -> Config:
 
 def parse(data: dict[str, Any], path: Path) -> Config:
     base = path.parent
-    _check_keys(data, "", {"source", "output", "paths", "scrub", "trufflehog"})
+    _check_keys(data, "", {"source", "output", "paths", "scrub", "trufflehog", "time"})
     source = _table(data, "source", required=True)
     _check_keys(source, "source", {"repo", "branch"})
     output = _table(data, "output", required=True)
@@ -100,6 +103,7 @@ def parse(data: dict[str, Any], path: Path) -> Config:
         paths=_paths(_table(data, "paths")),
         scrub=_scrub(_table(data, "scrub"), base),
         trufflehog=_trufflehog(data, base),
+        time=_time(data),
     )
     _check_locations(config)
     return config
@@ -178,6 +182,49 @@ def _trufflehog(data: dict[str, Any], base: Path) -> TrufflehogConfig:
         min_length=defaults.min_length if min_length is None else min_length,
         allow_composite=flag("allow_composite", defaults.allow_composite),
     )
+
+
+def _time(data: dict[str, Any]) -> Policy | None:
+    if "time" not in data:
+        return None
+    table = _table(data, "time")
+    section = "time"
+    _check_keys(
+        table,
+        section,
+        {
+            "zone",
+            "mode",
+            "business_days",
+            "business_hours",
+            "active_hours",
+            "allowed_days",
+            "jitter",
+            "seed",
+            "offset",
+        },
+    )
+
+    def strings(key: str) -> tuple[str, ...] | None:
+        return _strings(table, section, key) if key in table else None
+
+    zone = _value(table, section, "zone", str, required=True)
+    mode = _value(table, section, "mode", str, required=True)
+    assert zone is not None and mode is not None
+    try:
+        return policy.build(
+            zone=zone,
+            mode=mode,
+            business_days=strings("business_days"),
+            business_hours=strings("business_hours"),
+            active_hours=strings("active_hours"),
+            allowed_days=strings("allowed_days"),
+            jitter=_value(table, section, "jitter", str),
+            seed=_value(table, section, "seed", int),
+            offset=_value(table, section, "offset", str),
+        )
+    except PolicyError as e:
+        raise ConfigError(str(e)) from None
 
 
 def _inline_rule(entry: Any, index: int, default: bytes) -> Rule:

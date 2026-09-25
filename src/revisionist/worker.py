@@ -13,6 +13,7 @@ from revisionist.errors import RevisionistError
 from revisionist.gitio import GITLINK_MODE
 from revisionist.paths import PathMatcher
 from revisionist.scrub import RuleSet, is_binary
+from revisionist.timeplan import TimePlan
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Job:
     excluded_blobs: frozenset[bytes] = frozenset()
     rules: RuleSet = field(default_factory=RuleSet)
     scrub_messages: bool = True
+    dates: TimePlan | None = None
     options: tuple[str, ...] = ()
 
 
@@ -134,8 +136,14 @@ class _Callbacks:
                 pending.clear()
         if self._scrub_message(commit):
             self.events.messages.append(oid)
+        if self._job.dates is not None:
+            planned = self._job.dates.commits[oid]
+            commit.author_date = planned.author.encode()
+            commit.committer_date = planned.committer.encode()
 
     def tag(self, tag: Any, metadata: dict[str, Any]) -> None:
+        if self._job.dates is not None and tag.ref in self._job.dates.tags:
+            tag.tagger_date = self._job.dates.tags[tag.ref].encode()
         if self._scrub_message(tag):
             self.events.tags.append(tag.ref.decode(errors="backslashreplace"))
 

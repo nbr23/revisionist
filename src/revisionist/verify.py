@@ -6,16 +6,21 @@ from revisionist.errors import RevisionistError
 from revisionist.gitio import (
     EMPTY_BLOB,
     GITLINK_MODE,
+    CatFile,
     GitError,
+    Ident,
     all_objects,
     git,
     git_dir,
     git_ok,
     object_ids,
+    parse_commit,
+    parse_tag,
     tree_entries,
 )
 from revisionist.history import History
 from revisionist.paths import PathMatcher
+from revisionist.policy import Policy
 from revisionist.scrub import Rule, RuleSet, is_binary
 from revisionist.trufflehog import scan
 
@@ -44,6 +49,7 @@ def verify(
         *_excluded_paths(repo, config.paths.exclude),
         *_excluded_content(repo, config, history),
         *_secrets(repo, config, rules),
+        *_times(repo, config, history),
         *_rescan(repo, config, history),
     ]
 
@@ -134,6 +140,62 @@ def _secrets(repo: Path, config: Config, rules: RuleSet) -> list[Violation]:
                     Violation("secrets", f"{kind} {oid} matches scrub rule {rule.id}")
                 )
     return sorted(violations, key=lambda v: v.detail)
+
+
+def _times(repo: Path, config: Config, history: History) -> list[Violation]:
+    policy = config.time
+    if policy is None:
+        return []
+    cap = max(
+        [c.author.timestamp for c in history.commits]
+        + [c.committer.timestamp for c in history.commits]
+        + [t.tagger.timestamp for t in history.tags if t.tagger]
+    )
+    found: list[str] = []
+    committed: dict[str, int] = {}
+    commits = git("rev-list", "--reverse", "--topo-order", "--all", cwd=repo).decode().split()
+    listing = git(
+        "for-each-ref", "--format=%(objecttype) %(objectname) %(refname)", "refs/tags", cwd=repo
+    )
+    with CatFile(repo) as cat:
+        for oid in commits:
+            raw = parse_commit(cat.read(oid)[1])
+            found += _stamp(policy, cap, f"commit {oid} author", raw.author)
+            found += _stamp(policy, cap, f"commit {oid} committer", raw.committer)
+            if raw.author.timestamp > raw.committer.timestamp:
+                found.append(f"commit {oid} author date is later than its committer date")
+            for parent in raw.parents:
+                if raw.committer.timestamp <= committed[parent]:
+                    found.append(f"commit {oid} committer date is not later than parent {parent}")
+            committed[oid] = raw.committer.timestamp
+        for line in listing.decode(errors="backslashreplace").splitlines():
+            kind, oid, ref = line.split(" ", 2)
+            if kind != "tag":
+                continue
+            tag = parse_tag(cat.read(oid)[1])
+            if tag.tagger is None:
+                continue
+            found += _stamp(policy, cap, f"tag {ref} tagger", tag.tagger)
+            target = committed.get(tag.object)
+            if target is not None and tag.tagger.timestamp < target:
+                found.append(f"tag {ref} tagger date is earlier than its target's committer date")
+    return [Violation("time", detail) for detail in found]
+
+
+def _stamp(policy: Policy, cap: int, label: str, ident: Ident) -> list[str]:
+    when = policy.local(ident.timestamp).isoformat()
+    found = []
+    if not policy.is_allowed(ident.timestamp):
+        found.append(f"{label} date {when} is outside allowed time")
+    if ident.timestamp > cap:
+        found.append(f"{label} date {when} is later than the latest source date")
+    if policy.offset != "keep":
+        zone = policy.offset == "zone"
+        expected = policy.zone_offset(ident.timestamp) if zone else policy.offset.encode()
+        if ident.offset != expected:
+            shown = ident.offset.decode(errors="backslashreplace")
+            found.append(f"{label} offset {shown} is not the expected {expected.decode()}")
+    return found
 
 
 def _rescan(repo: Path, config: Config, history: History) -> list[Violation]:

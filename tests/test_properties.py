@@ -4,7 +4,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from builder import RepoBuilder, digest
+from builder import START, RepoBuilder, When, digest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -17,15 +17,29 @@ from revisionist.gitio import (
     all_objects,
     git,
     git_ok,
+    parse_commit,
     tree_entries,
 )
 from revisionist.paths import PathMatcher, compile_patterns
+from revisionist.timeplan import TimePlan
 
 SECRET = b"S3CR3T-VALUE-42"
 REPLACEMENT = b"***REMOVED***"
 PATHS = ["a.txt", "TODO.md", "src/TODO.md", "src/app.py", "notes/x.md", "notes/sub/y.md", "copy"]
 CONTENTS = [b"", b"alpha\n", b"beta\n", b"private plans\n", b"token=" + SECRET + b"\n"]
 PATTERNS = ["TODO.md", "**/TODO.md", "notes", "notes/**/*.md", "*.txt", "src/*.py"]
+OFFSETS = ["+0000", "+0100", "+0545", "-1200"]
+
+
+@dataclass(frozen=True)
+class TimeSpec:
+    zone: str
+    mode: str
+    business_hours: tuple[str, str]
+    active_hours: tuple[str, str]
+    jitter: str
+    seed: int
+    offset: str
 
 
 @dataclass(frozen=True)
@@ -34,6 +48,8 @@ class Scenario:
     patterns: list[str]
     follow: bool
     scrub: bool
+    clock: list[tuple[int, str, int]]
+    time: TimeSpec | None
 
 
 changes = st.dictionaries(
@@ -47,12 +63,29 @@ ops = st.lists(
     ),
     max_size=8,
 )
+ticks = st.tuples(
+    st.integers(-2 * 3600, 2 * 86400),
+    st.sampled_from(OFFSETS),
+    st.sampled_from([0, 0, -5 * 3600, 3600]),
+)
+times = st.none() | st.builds(
+    TimeSpec,
+    zone=st.sampled_from(["Europe/Paris", "Asia/Kathmandu", "America/New_York", "UTC"]),
+    mode=st.sampled_from(["inside", "outside"]),
+    business_hours=st.sampled_from([("09:00", "18:00"), ("10:00", "16:30")]),
+    active_hours=st.sampled_from([("00:00", "24:00"), ("07:00", "23:30")]),
+    jitter=st.sampled_from(["0s", "10m"]),
+    seed=st.integers(0, 3),
+    offset=st.sampled_from(["keep", "zone", "+0200"]),
+)
 scenarios = st.builds(
     Scenario,
     ops=ops,
     patterns=st.lists(st.sampled_from(PATTERNS), unique=True, max_size=3),
     follow=st.booleans(),
     scrub=st.booleans(),
+    clock=st.lists(ticks, min_size=9, max_size=9),
+    time=times,
 )
 
 
@@ -60,21 +93,43 @@ def message(index: int, leak: bool) -> bytes:
     return f"step {index}\n".encode() + (b"\nleaked " + SECRET + b"\n" if leak else b"")
 
 
+def moments(scenario: Scenario) -> list[tuple[When, When | None]]:
+    now, result = START, []
+    for gap, offset, drift in scenario.clock:
+        now += gap
+        result.append(((now, offset), (now + drift, offset) if drift else None))
+    return result
+
+
 def build(repo: RepoBuilder, scenario: Scenario) -> None:
-    repo.commit({"a.txt": b"alpha\n", "TODO.md": b"private plans\n"}, message="root\n")
+    clock = moments(scenario)
+    when, authored = clock[0]
+    repo.commit(
+        {"a.txt": b"alpha\n", "TODO.md": b"private plans\n"},
+        message="root\n",
+        when=when,
+        author_when=authored,
+    )
     for index, op in enumerate(scenario.ops):
+        when, authored = clock[index + 1]
         match op:
             case ("commit", branch, files, leak):
                 if repo.tip(branch) is None:
                     repo.create_branch(branch)
-                repo.commit(files, branch=branch, message=message(index, leak))
+                repo.commit(
+                    files,
+                    branch=branch,
+                    message=message(index, leak),
+                    when=when,
+                    author_when=authored,
+                )
             case ("merge",):
                 side, main = repo.tip("side"), repo.tip("main")
                 assert main
                 if side and not git_ok("merge-base", "--is-ancestor", side, main, cwd=repo.path):
-                    repo.merge("side", message=message(index, False))
+                    repo.merge("side", message=message(index, False), when=when)
             case ("tag", leak):
-                repo.tag(f"t{index}", message=message(index, leak))
+                repo.tag(f"t{index}", message=message(index, leak), when=when)
 
 
 def blob_id(data: bytes) -> str:
@@ -122,13 +177,26 @@ class Expectation:
         self._cat.close()
 
 
+def time_table(spec: TimeSpec | None) -> str:
+    if spec is None:
+        return ""
+    return (
+        f'[time]\nzone = "{spec.zone}"\nmode = "{spec.mode}"\n'
+        f"business_hours = {json.dumps(list(spec.business_hours))}\n"
+        f"active_hours = {json.dumps(list(spec.active_hours))}\n"
+        f'jitter = "{spec.jitter}"\nseed = {spec.seed}\noffset = "{spec.offset}"\n'
+    )
+
+
 def write_config(root: Path, source: Path, output: Path, scenario: Scenario):
     path = root / f"{output.name}.toml"
     scrub = f'[[scrub.rules]]\nid = "secret"\nliteral = "{SECRET.decode()}"\n'
     path.write_text(
         f'[source]\nrepo = "{source}"\nbranch = "main"\n[output]\nrepo = "{output}"\n'
         f"[paths]\nexclude = {json.dumps(scenario.patterns)}\n"
-        f"follow_content = {str(scenario.follow).lower()}\n" + (scrub if scenario.scrub else "")
+        f"follow_content = {str(scenario.follow).lower()}\n"
+        + (scrub if scenario.scrub else "")
+        + time_table(scenario.time)
     )
     return config_module.load(path)
 
@@ -138,6 +206,23 @@ def is_empty(repo: Path, rev: str) -> bool:
         return False
     trees = git("rev-parse", f"{rev}^{{tree}}", f"{rev}^^{{tree}}", cwd=repo).split()
     return trees[0] == trees[1]
+
+
+def assert_dates_applied(out: Path, commit_map: dict[str, str | None], dates: TimePlan) -> None:
+    with CatFile(out) as cat:
+        for old, new in commit_map.items():
+            if new is None:
+                continue
+            raw = parse_commit(cat.read(new)[1])
+            planned = dates.commits[old]
+            assert (raw.author.timestamp, raw.author.offset) == (
+                planned.author.timestamp,
+                planned.author.offset,
+            )
+            assert (raw.committer.timestamp, raw.committer.offset) == (
+                planned.committer.timestamp,
+                planned.committer.offset,
+            )
 
 
 def refs(repo: Path) -> str:
@@ -175,6 +260,9 @@ def test_rewrite_invariants(scenario: Scenario) -> None:
 
         if scenario.scrub:
             assert [oid for oid, _, data in all_objects(out) if SECRET in data] == []
+
+        if result.dates is not None:
+            assert_dates_applied(out, result.commit_map, result.dates)
 
         again = write_config(root, out, root / "again", scenario)
         engine.rewrite(again)

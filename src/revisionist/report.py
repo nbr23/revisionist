@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any
 
 from revisionist.engine import RewriteResult
+from revisionist.gitio import Ident
+from revisionist.timeplan import Stamp
 
 
 def _display(path: bytes) -> str:
@@ -44,6 +46,7 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
                 for path, rules in entries
             ],
         },
+        "timestamps": _timestamps(result),
         "trufflehog": {
             "findings": result.ingestion.findings,
             "warnings": list(result.ingestion.warnings),
@@ -79,6 +82,12 @@ def summary(result: RewriteResult) -> str:
         for (path, reason), count in sorted(counts.items()):
             lines.append(f"  {_display(path)} (by {reason}, {count} commit(s))")
     lines.extend(_scrub_summary(result))
+    timestamps = data["timestamps"]
+    if timestamps["commits"] or timestamps["tags"]:
+        lines.append(
+            f"Timestamps: {len(timestamps['commits'])} commit(s) and "
+            f"{len(timestamps['tags'])} tag(s) re-dated"
+        )
     if result.ingestion.findings or result.ingestion.warnings:
         lines.append(f"TruffleHog findings: {result.ingestion.findings}")
     if result.ingestion.warnings:
@@ -107,3 +116,39 @@ def _scrub_summary(result: RewriteResult) -> list[str]:
         lines.append(f"Binary files left unscrubbed: {len(binary)}")
         lines.extend(f"  {_display(path)}" for path in binary)
     return lines
+
+
+def _timestamps(result: RewriteResult) -> dict[str, list[dict[str, Any]]]:
+    dates = result.dates
+    if dates is None:
+        return {"commits": [], "tags": []}
+    commits = []
+    for commit in result.history.commits:
+        if not result.commit_map.get(commit.oid):
+            continue
+        planned = dates.commits[commit.oid]
+        changes = {
+            role: _change(ident, stamp)
+            for role, ident, stamp in (
+                ("author", commit.author, planned.author),
+                ("committer", commit.committer, planned.committer),
+            )
+            if Stamp(ident.timestamp, ident.offset) != stamp
+        }
+        if changes:
+            commits.append({"commit": commit.oid, **changes})
+    tags = []
+    for tag in result.history.tags:
+        stamp = dates.tags.get(os.fsencode(tag.name))
+        if tag.tagger and stamp and Stamp(tag.tagger.timestamp, tag.tagger.offset) != stamp:
+            tags.append({"tag": tag.name, "tagger": _change(tag.tagger, stamp)})
+    return {"commits": commits, "tags": tags}
+
+
+def _change(ident: Ident, stamp: Stamp) -> dict[str, str]:
+    before = Stamp(ident.timestamp, ident.offset)
+    return {"from": _raw(before), "to": _raw(stamp)}
+
+
+def _raw(stamp: Stamp) -> str:
+    return stamp.encode().decode(errors="backslashreplace")

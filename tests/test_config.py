@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from revisionist.config import ConfigError, ensure_outside, load
+from revisionist.policy import Policy
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -58,3 +59,69 @@ def test_ensure_outside(tmp_path: Path) -> None:
     ensure_outside(tmp_path / "report.json", tmp_path / "repo")
     with pytest.raises(ConfigError, match="must not be inside"):
         ensure_outside(tmp_path / "repo" / "report.json", tmp_path / "other", tmp_path / "repo")
+
+
+BASE = '[source]\nrepo = "s"\n[output]\nrepo = "o"\n[time]\n'
+
+
+def test_time_section_with_defaults(tmp_path: Path) -> None:
+    text = BASE + 'zone = "Europe/Paris"\nmode = "inside"\njitter = "10m"\nseed = 3\n'
+    assert load(write(tmp_path, text)).time == Policy(
+        zone="Europe/Paris",
+        mode="inside",
+        business_days=frozenset(range(5)),
+        business_hours=(9 * 3600, 18 * 3600),
+        active_hours=(0, 24 * 3600),
+        allowed_days=frozenset(range(5)),
+        jitter=600,
+        seed=3,
+        offset="keep",
+    )
+
+
+def test_time_section_outside_mode(tmp_path: Path) -> None:
+    text = BASE + (
+        'zone = "UTC"\nmode = "outside"\nbusiness_days = []\nactive_hours = ["07:00", "24:00"]\n'
+        'offset = "-0330"\n'
+    )
+    policy = load(write(tmp_path, text)).time
+    assert policy is not None
+    assert policy.allowed_days == frozenset(range(7))
+    assert policy.business_days == frozenset()
+    assert policy.active_hours == (7 * 3600, 24 * 3600)
+    assert policy.offset == "-0330"
+
+
+def test_config_without_time_section(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '[source]\nrepo = "s"\n[output]\nrepo = "o"\n')).time is None
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('zone = "Mars/Olympus"\nmode = "inside"', "unknown time zone 'Mars/Olympus'"),
+        ('zone = "../zones"\nmode = "inside"', "unknown time zone"),
+        ('zone = "UTC"\nmode = "sometimes"', "time.mode must be one of inside, outside"),
+        ('zone = "UTC"', "missing time.mode"),
+        ('mode = "inside"', "missing time.zone"),
+        ('zone = "UTC"\nmode = "inside"\nbusiness_hours = ["18:00", "09:00"]', "start must be"),
+        (
+            'zone = "UTC"\nmode = "inside"\nactive_hours = ["24:00", "24:00"]',
+            "only valid as an end",
+        ),
+        ('zone = "UTC"\nmode = "inside"\nactive_hours = ["9:00", "18:00"]', "invalid time '9:00'"),
+        ('zone = "UTC"\nmode = "inside"\nactive_hours = ["09:60", "18:00"]', "invalid time"),
+        ('zone = "UTC"\nmode = "inside"\nactive_hours = ["09:00"]', r"must be \[start, end\]"),
+        ('zone = "UTC"\nmode = "inside"\nbusiness_days = ["monday"]', "unknown day 'monday'"),
+        ('zone = "UTC"\nmode = "inside"\njitter = "10 minutes"', "invalid duration"),
+        ('zone = "UTC"\nmode = "inside"\noffset = "+2460"', "invalid offset"),
+        ('zone = "UTC"\nmode = "inside"\noffset = "local"', "invalid offset"),
+        ('zone = "UTC"\nmode = "inside"\nbusiness_days = []', "allows no time on any day"),
+        ('zone = "UTC"\nmode = "outside"\nallowed_days = []', "allows no time on any day"),
+        ('zone = "UTC"\nmode = "inside"\nseed = "1"', "time.seed must be of type int"),
+        ('zone = "UTC"\nmode = "inside"\nextra = 1', "unknown config key: time.extra"),
+    ],
+)
+def test_invalid_time_sections_are_rejected(tmp_path: Path, body: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load(write(tmp_path, BASE + body + "\n"))
