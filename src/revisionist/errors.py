@@ -1,0 +1,2 @@
+class RevisionistError(Exception):
+    pass

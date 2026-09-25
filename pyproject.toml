@@ -1,0 +1,27 @@
+[project]
+name = "revisionist"
+version = "0.1.0"
+description = "Rewrite one branch of a git repository into a new repository, dropping files, scrubbing secrets and reshaping timestamps"
+requires-python = ">=3.12"
+dependencies = [
+    "git-filter-repo==2.47.0",
+]
+
+[project.scripts]
+revisionist = "revisionist.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.168.1",
+    "pytest>=9.1.1",
+]
+
+[tool.ruff]
+line-length = 100
