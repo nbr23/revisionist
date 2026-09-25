@@ -165,8 +165,8 @@ def _times(repo: Path, config: Config, history: History) -> list[Violation]:
             if raw.author.timestamp > raw.committer.timestamp:
                 found.append(f"commit {oid} author date is later than its committer date")
             for parent in raw.parents:
-                if raw.committer.timestamp <= committed[parent]:
-                    found.append(f"commit {oid} committer date is not later than parent {parent}")
+                if raw.committer.timestamp < committed[parent]:
+                    found.append(f"commit {oid} committer date is earlier than parent {parent}")
             committed[oid] = raw.committer.timestamp
         for line in listing.decode(errors="backslashreplace").splitlines():
             kind, oid, ref = line.split(" ", 2)

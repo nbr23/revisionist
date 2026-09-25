@@ -1,10 +1,10 @@
 import hashlib
 import os
-from bisect import bisect_left
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from itertools import pairwise
+from itertools import groupby, pairwise
 
 from revisionist.errors import RevisionistError
 from revisionist.gitio import Ident
@@ -74,19 +74,21 @@ def _stamp(policy: Policy, timestamp: int, ident: Ident) -> Stamp:
 
 
 def _committer_times(commits: Sequence[Commit], policy: Policy, cap: int) -> list[int]:
-    originals = [c.committer.timestamp for c in commits]
-    keys = [c.oid for c in commits]
+    units = [
+        (ts, [c.oid for c in members])
+        for ts, members in groupby(commits, key=lambda c: c.committer.timestamp)
+    ]
+    originals = [ts for ts, _ in units]
+    keys = [members[0] for _, members in units]
     placed: list[int] = []
     for day, count in _level(_assign_days(originals, policy, cap), policy, cap):
         start = len(placed)
-        low = placed[-1] + 1 if placed else None
-        region = _clip(policy.intervals(day), low, cap)
+        region = _clip(policy.intervals(day), placed[-1] if placed else None, cap)
+        if not region:
+            raise PlanError(f"no allowed time left on {day} for its commits")
         block = slice(start, start + count)
-        times = _place_block(originals[block], keys[block], region, policy)
-        if times is None:
-            raise PlanError(f"allowed time on {day} cannot hold its {count} commit(s)")
-        placed += times
-    return placed
+        placed += _place_block(originals[block], keys[block], region, policy)
+    return [ts for ts, (_, members) in zip(placed, units) for _ in members]
 
 
 def _assign_days(originals: list[int], policy: Policy, cap: int) -> list[date]:
@@ -182,19 +184,18 @@ def _size(intervals: Sequence[Interval]) -> int:
 
 def _place_block(
     originals: list[int], keys: list[str], region: list[Interval], policy: Policy
-) -> list[int] | None:
+) -> list[int]:
     inside = [i for i, ts in enumerate(originals) if any(s <= ts < e for s, e in region)]
-    anchors = [inside[i] for i in _increasing([originals[i] for i in inside])]
-    times = _fill(originals, keys, region, anchors, policy)
-    return _fill(originals, keys, region, [], policy) if times is None else times
+    anchors = [inside[i] for i in _non_decreasing([originals[i] for i in inside])]
+    return _fill(originals, keys, region, anchors, policy)
 
 
-def _increasing(values: list[int]) -> list[int]:
+def _non_decreasing(values: list[int]) -> list[int]:
     tails: list[int] = []
     ends: list[int] = []
     previous = [-1] * len(values)
     for index, value in enumerate(values):
-        position = bisect_left(tails, value)
+        position = bisect_right(tails, value)
         if position:
             previous[index] = ends[position - 1]
         if position == len(tails):
@@ -217,7 +218,7 @@ def _fill(
     region: list[Interval],
     anchors: list[int],
     policy: Policy,
-) -> list[int] | None:
+) -> list[int]:
     times = list(originals)
     bounds = [-1, *anchors, len(originals)]
     for left, right in pairwise(bounds):
@@ -230,12 +231,10 @@ def _fill(
             None if before is None else before + 1,
             None if after is None else after - 1,
         )
-        placed = _spread(
-            originals[left + 1 : right], keys[left + 1 : right], before, after, span, policy
-        )
-        if placed is None:
-            return None
-        times[left + 1 : right] = placed
+        if _size(span) < right - left - 1:
+            span = _clip(region, before, after)
+        run = slice(left + 1, right)
+        times[run] = _spread(originals[run], keys[run], before, after, span, policy)
     return times
 
 
@@ -246,10 +245,8 @@ def _spread(
     after: int | None,
     span: list[Interval],
     policy: Policy,
-) -> list[int] | None:
+) -> list[int]:
     size = _size(span)
-    if size < len(originals):
-        return None
     weights = _weights(originals, before, after)
     total = sum(weights)
     positions = []
@@ -292,11 +289,12 @@ def _real(span: list[Interval], position: int) -> int:
 
 
 def _ordered(positions: list[int], size: int) -> list[int]:
+    step = 1 if len(positions) <= size else 0
     ordered: list[int] = []
     for position in positions:
-        ordered.append(max(position, ordered[-1] + 1 if ordered else 0))
+        ordered.append(max(position, ordered[-1] + step if ordered else 0))
     for index in reversed(range(len(ordered))):
-        ceiling = ordered[index + 1] - 1 if index + 1 < len(ordered) else size - 1
+        ceiling = ordered[index + 1] - step if index + 1 < len(ordered) else size - 1
         ordered[index] = min(ordered[index], ceiling)
     return ordered
 

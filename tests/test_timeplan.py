@@ -2,6 +2,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, datetime
+from itertools import pairwise
 
 from hypothesis import assume, given
 from hypothesis import strategies as st
@@ -78,8 +79,8 @@ def assert_constraints(
         when = result.commits[c.oid].committer.timestamp
         assert policy.is_allowed(author) and policy.is_allowed(when)
         assert author <= when <= cap
-        assert previous is None or when > previous
-        assert all(when > times[p] for p in c.parents)
+        assert previous is None or when >= previous
+        assert all(when >= times[p] for p in c.parents)
         previous = times[c.oid] = when
     for t in tags:
         if t.tagger:
@@ -143,7 +144,7 @@ def test_business_hours_commits_stay_on_their_day_between_anchors() -> None:
     ]
 
 
-def test_dense_day_is_placed_without_anchors() -> None:
+def test_run_squeezed_between_anchors_shares_their_seconds() -> None:
     policy = build("Europe/Paris", "inside", business_hours=["09:00", "09:01"])
     commits = chain(
         "2024-01-02T09:00:10+01:00",
@@ -153,9 +154,12 @@ def test_dense_day_is_placed_without_anchors() -> None:
     )
     result = plan(commits, [], policy)
     assert_constraints(commits, [], policy, result)
-    times = committed(result, commits)
-    assert times[0] != commits[0].committer.timestamp
-    assert all(policy.local_date(t) == date(2024, 1, 2) for t in times)
+    assert [local(policy, t) for t in committed(result, commits)] == [
+        "2024-01-02T09:00:10+01:00",
+        "2024-01-02T09:00:10+01:00",
+        "2024-01-02T09:00:11+01:00",
+        "2024-01-02T09:00:11+01:00",
+    ]
 
 
 def test_day_without_allowed_time_spills_to_the_previous_allowed_day() -> None:
@@ -220,14 +224,35 @@ def test_cap_right_after_the_window_opens_moves_earlier_commits_back() -> None:
     ]
 
 
-def test_equal_timestamps_from_a_rebase_become_strictly_increasing() -> None:
+def test_equal_timestamps_in_allowed_time_are_kept() -> None:
     policy = build(**PARIS_EVENINGS)
-    commits = chain(*["2024-01-02T20:00:00+01:00"] * 4, "2024-01-03T20:00:00+01:00")
+    commits = chain(
+        "2024-01-02T07:15:00+01:00",
+        "2024-01-02T18:40:00+01:00",
+        "2024-01-02T20:00:00+01:00",
+        "2024-01-02T20:00:00+01:00",
+        "2024-01-02T20:00:01+01:00",
+        "2024-01-02T20:00:01+01:00",
+        "2024-01-02T22:10:00+01:00",
+    )
+    assert unchanged(commits, [], plan(commits, [], policy))
+
+
+def test_moved_commits_with_equal_timestamps_stay_together() -> None:
+    policy = build(**PARIS_EVENINGS, jitter="10m", seed=1)
+    commits = chain(
+        "2024-01-02T07:30:00+01:00",
+        "2024-01-02T12:00:00+01:00",
+        "2024-01-02T12:00:00+01:00",
+        "2024-01-02T12:00:00+01:00",
+        "2024-01-02T14:00:00+01:00",
+        "2024-01-02T19:00:00+01:00",
+    )
     result = plan(commits, [], policy)
     assert_constraints(commits, [], policy, result)
     times = committed(result, commits)
-    assert times[3:] == [c.committer.timestamp for c in commits[3:]]
-    assert all(policy.local_date(t) == date(2024, 1, 2) for t in times[:4])
+    assert times[1] == times[2] == times[3] < times[4]
+    assert times[1] != commits[1].committer.timestamp
 
 
 def test_child_older_than_its_parent() -> None:
@@ -389,7 +414,14 @@ def test_plan_satisfies_every_constraint(
     history: tuple[list[Commit], list[Tag]], policy: Policy
 ) -> None:
     commits, tags = history
-    assert_constraints(commits, tags, policy, plan(commits, tags, policy))
+    result = plan(commits, tags, policy)
+    assert_constraints(commits, tags, policy, result)
+    for a, b in pairwise(commits):
+        if a.committer.timestamp == b.committer.timestamp:
+            assert (
+                result.commits[a.oid].committer.timestamp
+                == result.commits[b.oid].committer.timestamp
+            )
 
 
 @given(histories(), policies())

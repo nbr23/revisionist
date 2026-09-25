@@ -64,6 +64,7 @@ def test_business_hours_commits_are_moved(source: RepoBuilder, write_config: Wri
 def test_compliant_history_keeps_its_shas(source: RepoBuilder, write_config: WriteConfig) -> None:
     source.commit({"a.txt": "1\n"}, when="2024-01-02T12:45:00+05:45")
     source.commit({"a.txt": "2\n"}, when="2024-01-02T20:00:00+01:00")
+    source.commit({"a.txt": "3\n"}, when="2024-01-02T20:00:00+01:00")
     source.tag("v1", message="release\n", when="2024-01-02T09:00:00-12:00")
     config = write_config(source.path, body=EVENINGS)
     result = engine.rewrite(config)
@@ -124,7 +125,7 @@ def test_verifier_catches_time_violations(source: RepoBuilder, write_config: Wri
         f"commit {noon} committer date 2024-01-02T12:00:00+01:00 is outside allowed time",
         f"commit {older} author date 2024-01-02T11:00:00+01:00 is outside allowed time",
         f"commit {older} committer date 2024-01-02T11:00:00+01:00 is outside allowed time",
-        f"commit {older} committer date is not later than parent {noon}",
+        f"commit {older} committer date is earlier than parent {noon}",
         f"commit {late} author date is later than its committer date",
         "tag refs/tags/v1 tagger date is earlier than its target's committer date",
     ]
