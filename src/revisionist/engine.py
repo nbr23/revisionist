@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from revisionist import history as source_history
-from revisionist import paths, worker
+from revisionist import paths, trufflehog, worker
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
 from revisionist.gitio import git, git_dir
@@ -28,6 +28,7 @@ class RewriteResult:
     commit_map: dict[str, str | None]
     dropped: dict[str, tuple[DroppedPath, ...]]
     events: worker.Events
+    ingestion: trufflehog.Ingestion
     violations: tuple[Violation, ...]
 
 
@@ -41,9 +42,10 @@ def rewrite(config: Config) -> RewriteResult:
     output = config.output.repo
     _check_output(output)
     history = source_history.read(config.source.repo, config.source.branch)
+    ingestion = trufflehog.ingest(config, history)
     staging = _make_staging(output)
     try:
-        result = _build(config, history, staging)
+        result = _build(config, history, ingestion, staging)
         if result.violations:
             raise VerificationFailed(replace(result, output=None))
         os.replace(staging, output)
@@ -55,8 +57,9 @@ def rewrite(config: Config) -> RewriteResult:
 
 def plan(config: Config) -> RewriteResult:
     history = source_history.read(config.source.repo, config.source.branch)
+    ingestion = trufflehog.ingest(config, history)
     with tempfile.TemporaryDirectory(prefix="revisionist-plan-") as tmp:
-        result = _build(config, history, Path(tmp))
+        result = _build(config, history, ingestion, Path(tmp))
     return replace(result, output=None)
 
 
@@ -77,9 +80,11 @@ def _make_staging(output: Path) -> Path:
         return staging
 
 
-def _build(config: Config, history: History, staging: Path) -> RewriteResult:
+def _build(
+    config: Config, history: History, ingestion: trufflehog.Ingestion, staging: Path
+) -> RewriteResult:
     _populate(history, staging)
-    outcome = worker.run(_job(config, history, staging))
+    outcome = worker.run(_job(config, history, ingestion, staging))
     if outcome.error:
         raise EngineError(f"{outcome.error}\n{outcome.log}".rstrip())
     if config.scrub.binary == "fail" and outcome.events.binary:
@@ -88,19 +93,23 @@ def _build(config: Config, history: History, staging: Path) -> RewriteResult:
     if not any(commit_map.values()):
         raise EngineError(f"every commit on {history.branch} would be pruned; nothing to write")
     _clean(staging)
-    violations = tuple(verify(staging, config, history))
+    violations = tuple(verify(staging, config, history, ingestion.rules))
     dropped = _dropped(config, history, outcome.events)
-    return RewriteResult(staging, history, commit_map, dropped, outcome.events, violations)
+    return RewriteResult(
+        staging, history, commit_map, dropped, outcome.events, ingestion, violations
+    )
 
 
-def _job(config: Config, history: History, staging: Path) -> worker.Job:
+def _job(
+    config: Config, history: History, ingestion: trufflehog.Ingestion, staging: Path
+) -> worker.Job:
     matcher = config.paths.exclude
     blobs = paths.excluded_blobs(history.commits, matcher) if config.paths.follow_content else ()
     return worker.Job(
         repo=staging,
         exclude=matcher,
         excluded_blobs=frozenset(blob.encode() for blob in blobs),
-        rules=config.scrub.rules,
+        rules=ingestion.rules,
         scrub_messages=config.scrub.messages,
     )
 

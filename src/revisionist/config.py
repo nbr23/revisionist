@@ -42,8 +42,20 @@ class PathsConfig:
 @dataclass(frozen=True)
 class ScrubConfig:
     rules: RuleSet = field(default_factory=RuleSet)
+    replacement: bytes = DEFAULT_REPLACEMENT.encode()
     messages: bool = True
     binary: str = "fail"
+
+
+@dataclass(frozen=True)
+class TrufflehogConfig:
+    enabled: bool = False
+    report: Path | None = None
+    run: bool = False
+    verified_only: bool = False
+    rescan: bool = True
+    binary: str = "trufflehog"
+    min_length: int = 8
 
 
 @dataclass(frozen=True)
@@ -53,6 +65,7 @@ class Config:
     output: OutputConfig
     paths: PathsConfig = field(default_factory=PathsConfig)
     scrub: ScrubConfig = field(default_factory=ScrubConfig)
+    trufflehog: TrufflehogConfig = field(default_factory=TrufflehogConfig)
 
 
 def load(path: Path) -> Config:
@@ -69,7 +82,7 @@ def load(path: Path) -> Config:
 
 def parse(data: dict[str, Any], path: Path) -> Config:
     base = path.parent
-    _check_keys(data, "", {"source", "output", "paths", "scrub"})
+    _check_keys(data, "", {"source", "output", "paths", "scrub", "trufflehog"})
     source = _table(data, "source", required=True)
     _check_keys(source, "source", {"repo", "branch"})
     output = _table(data, "output", required=True)
@@ -85,6 +98,7 @@ def parse(data: dict[str, Any], path: Path) -> Config:
         ),
         paths=_paths(_table(data, "paths")),
         scrub=_scrub(_table(data, "scrub"), base),
+        trufflehog=_trufflehog(data, base),
     )
     _check_locations(config)
     return config
@@ -122,10 +136,43 @@ def _scrub(table: dict[str, Any], base: Path) -> ScrubConfig:
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
     if duplicates:
         raise ConfigError(f"duplicate scrub rule id: {', '.join(duplicates)}")
+    reserved = sorted(i for i in ids if i.startswith("trufflehog:"))
+    if reserved:
+        raise ConfigError(f"scrub rule ids starting with trufflehog: are reserved: {reserved[0]}")
     return ScrubConfig(
         rules=RuleSet(tuple(rules)),
+        replacement=default,
         messages=True if messages is None else messages,
         binary=binary,
+    )
+
+
+def _trufflehog(data: dict[str, Any], base: Path) -> TrufflehogConfig:
+    if "trufflehog" not in data:
+        return TrufflehogConfig()
+    table = _table(data, "trufflehog")
+    section = "trufflehog"
+    _check_keys(
+        table, section, {"report", "run", "verified_only", "rescan", "binary", "min_length"}
+    )
+    defaults = TrufflehogConfig()
+    report = _value(table, section, "report", str)
+    min_length = _value(table, section, "min_length", int)
+    if min_length is not None and min_length < 1:
+        raise ConfigError("trufflehog.min_length must be at least 1")
+
+    def flag(key: str, default: bool) -> bool:
+        value = _value(table, section, key, bool)
+        return default if value is None else value
+
+    return TrufflehogConfig(
+        enabled=True,
+        report=_path(base, report) if report else None,
+        run=flag("run", defaults.run),
+        verified_only=flag("verified_only", defaults.verified_only),
+        rescan=flag("rescan", defaults.rescan),
+        binary=_value(table, section, "binary", str) or defaults.binary,
+        min_length=defaults.min_length if min_length is None else min_length,
     )
 
 

@@ -16,7 +16,8 @@ from revisionist.gitio import (
 )
 from revisionist.history import History
 from revisionist.paths import PathMatcher
-from revisionist.scrub import Rule, is_binary
+from revisionist.scrub import Rule, RuleSet, is_binary
+from revisionist.trufflehog import scan
 
 LEFTOVERS = ("filter-repo", "FETCH_HEAD", "ORIG_HEAD")
 
@@ -30,16 +31,20 @@ class Violation:
         return f"[{self.check}] {self.detail}"
 
 
-def verify(repo: Path, config: Config, history: History) -> list[Violation]:
+def verify(
+    repo: Path, config: Config, history: History, rules: RuleSet | None = None
+) -> list[Violation]:
     if not repo.is_dir() or not git_ok("rev-parse", "--git-dir", cwd=repo):
         raise RevisionistError(f"{repo} is not a git repository")
+    rules = config.scrub.rules if rules is None else rules
     return [
         *_fsck(repo),
         *_refs(repo, history),
         *_leftovers(repo),
         *_excluded_paths(repo, config.paths.exclude),
         *_excluded_content(repo, config, history),
-        *_secrets(repo, config),
+        *_secrets(repo, config, rules),
+        *_rescan(repo, config, history),
     ]
 
 
@@ -112,9 +117,9 @@ def _excluded_content(repo: Path, config: Config, history: History) -> list[Viol
     ]
 
 
-def _secrets(repo: Path, config: Config) -> list[Violation]:
+def _secrets(repo: Path, config: Config, rules: RuleSet) -> list[Violation]:
     scrub = config.scrub
-    if not scrub.rules:
+    if not rules:
         return []
     violations = []
     for oid, kind, data in all_objects(repo):
@@ -123,12 +128,23 @@ def _secrets(repo: Path, config: Config) -> list[Violation]:
         if kind == "blob" and scrub.binary == "skip" and is_binary(data):
             continue
         texts = _tree_names(data) if kind == "tree" else [data]
-        for rule in scrub.rules.rules:
+        for rule in rules.rules:
             if any(_leaks(rule, text) for text in texts):
                 violations.append(
                     Violation("secrets", f"{kind} {oid} matches scrub rule {rule.id}")
                 )
     return sorted(violations, key=lambda v: v.detail)
+
+
+def _rescan(repo: Path, config: Config, history: History) -> list[Violation]:
+    settings = config.trufflehog
+    if not (settings.enabled and settings.rescan):
+        return []
+    findings = scan(repo, history.branch, settings)
+    if settings.verified_only:
+        findings = [f for f in findings if f.verified]
+    details = sorted({f"{f.detector} finding in {f.location()}" for f in findings})
+    return [Violation("trufflehog", detail) for detail in details]
 
 
 def _leaks(rule: Rule, data: bytes) -> bool:

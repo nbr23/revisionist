@@ -44,6 +44,10 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
                 for path, rules in entries
             ],
         },
+        "trufflehog": {
+            "findings": result.ingestion.findings,
+            "warnings": list(result.ingestion.warnings),
+        },
         "verification": {
             "passed": not result.violations,
             "violations": [{"check": v.check, "detail": v.detail} for v in result.violations],
@@ -75,6 +79,11 @@ def summary(result: RewriteResult) -> str:
         for (path, reason), count in sorted(counts.items()):
             lines.append(f"  {_display(path)} (by {reason}, {count} commit(s))")
     lines.extend(_scrub_summary(result))
+    if result.ingestion.findings or result.ingestion.warnings:
+        lines.append(f"TruffleHog findings: {result.ingestion.findings}")
+    if result.ingestion.warnings:
+        lines.append(f"Warnings: {len(result.ingestion.warnings)}")
+        lines.extend(f"  {warning}" for warning in result.ingestion.warnings)
     if result.violations:
         lines.append(f"Verification: failed with {len(result.violations)} violation(s)")
         lines.extend(f"  {violation}" for violation in result.violations)

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from revisionist import config as config_module
-from revisionist import engine, report
+from revisionist import engine, report, trufflehog
 from revisionist import history as source_history
 from revisionist.config import Config, ensure_outside
 from revisionist.engine import RewriteResult
@@ -75,7 +75,7 @@ def _verify(args: argparse.Namespace) -> int:
     config = _load(args)
     repo = (args.repo or config.output.repo).resolve()
     history = source_history.read(config.source.repo, config.source.branch)
-    violations = verify(repo, config, history)
+    violations = verify(repo, config, history, trufflehog.ingest(config, history).rules)
     if violations:
         _print_violations(violations)
         return 1
