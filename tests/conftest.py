@@ -3,11 +3,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from builder import RepoBuilder
 from hypothesis import HealthCheck, settings
 
 from revisionist import config as config_module
 from revisionist.config import Config
+from revisionist.fakerepo.builder import RepoBuilder
+from revisionist.fakerepo.env import isolated_git
 
 settings.register_profile(
     "dev",
@@ -20,18 +21,8 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 @pytest.fixture(autouse=True, scope="session")
-def isolated_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    home = tmp_path_factory.mktemp("home")
-    with pytest.MonkeyPatch.context() as mp:
-        for name in [n for n in os.environ if n.startswith("GIT_")]:
-            mp.delenv(name)
-        mp.setenv("HOME", str(home))
-        mp.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
-        mp.setenv("GIT_AUTHOR_NAME", "Fixture Author")
-        mp.setenv("GIT_AUTHOR_EMAIL", "author@example.com")
-        mp.setenv("GIT_COMMITTER_NAME", "Fixture Committer")
-        mp.setenv("GIT_COMMITTER_EMAIL", "committer@example.com")
+def isolated_env() -> Iterator[None]:
+    with isolated_git():
         yield
 
 

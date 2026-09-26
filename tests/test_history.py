@@ -1,9 +1,9 @@
 from collections.abc import Callable
 
 import pytest
-from builder import File, RepoBuilder
 
 from revisionist import history
+from revisionist.fakerepo.builder import File, RepoBuilder
 from revisionist.gitio import Ident
 from revisionist.history import Change, HistoryError
 

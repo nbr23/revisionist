@@ -4,10 +4,10 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from builder import RepoBuilder
 
 from revisionist import engine, history, report
 from revisionist.config import Config
+from revisionist.fakerepo.builder import RepoBuilder
 from revisionist.gitio import CatFile, git, parse_commit, parse_tag
 from revisionist.verify import verify
 

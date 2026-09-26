@@ -4,12 +4,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from builder import Gitlink, RepoBuilder
 
 from revisionist import engine, history, report
 from revisionist.cli import main
 from revisionist.config import Config
 from revisionist.engine import EngineError, RewriteResult
+from revisionist.fakerepo.builder import Gitlink, RepoBuilder
 from revisionist.gitio import git, tree_entries
 from revisionist.paths import DroppedPath
 from revisionist.verify import verify

@@ -1,19 +1,17 @@
 import json
-import random
 import shutil
-import string
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from builder import RepoBuilder, digest
 
 from revisionist import engine, history, report
 from revisionist.cli import main
 from revisionist.config import Config, ConfigError, load
 from revisionist.engine import VerificationFailed
+from revisionist.fakerepo.builder import RepoBuilder, digest
+from revisionist.fakerepo.credentials import fake_credentials
 from revisionist.gitio import all_objects
 from revisionist.trufflehog import TrufflehogError, ingest, parse
 
@@ -22,27 +20,6 @@ type WriteConfig = Callable[..., Config]
 requires_binary = pytest.mark.skipif(
     shutil.which("trufflehog") is None, reason="trufflehog binary not installed"
 )
-
-
-@dataclass(frozen=True)
-class Credentials:
-    github: str
-    aws_id: str
-    aws_secret: str
-
-
-def fake_credentials(seed: int) -> Credentials:
-    rng = random.Random(seed)
-    alnum = string.ascii_letters + string.digits
-
-    def pick(alphabet: str, size: int) -> str:
-        return "".join(rng.choice(alphabet) for _ in range(size))
-
-    return Credentials(
-        github="ghp_" + pick(alnum, 36),
-        aws_id="AKIA" + pick(string.ascii_uppercase + "234567", 16),
-        aws_secret=pick(alnum + "+/", 40),
-    )
 
 
 CREDS = fake_credentials(7)

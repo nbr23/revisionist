@@ -8,12 +8,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from builder import Person, RepoBuilder, digest
 from test_trufflehog import CREDS, jsonl, record
 
 from revisionist import worker
 from revisionist.cli import main
 from revisionist.config import Config
+from revisionist.fakerepo.builder import Person, RepoBuilder, digest
 from revisionist.gitio import all_objects, git, parse_commit, parse_tag, tree_entries
 from revisionist.timeplan import TimePlan
 

@@ -2,11 +2,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from builder import RepoBuilder
 
 from revisionist import engine, history
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
+from revisionist.fakerepo.builder import RepoBuilder
 from revisionist.gitio import git
 from revisionist.verify import Violation, verify
 

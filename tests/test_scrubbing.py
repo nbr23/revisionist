@@ -3,12 +3,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from builder import File, Gitlink, Person, RepoBuilder, Symlink
 
 from revisionist import engine, history
 from revisionist.cli import main
 from revisionist.config import Config
 from revisionist.engine import EngineError, VerificationFailed
+from revisionist.fakerepo.builder import File, Gitlink, Person, RepoBuilder, Symlink
 from revisionist.gitio import all_objects, git, tree_entries
 from revisionist.verify import verify
 

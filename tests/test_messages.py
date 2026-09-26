@@ -5,11 +5,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from builder import RepoBuilder
 
 from revisionist import engine, report
 from revisionist.cli import main
 from revisionist.config import Config
+from revisionist.fakerepo.builder import RepoBuilder
 from revisionist.gitio import git
 
 type WriteConfig = Callable[..., Config]

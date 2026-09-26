@@ -3,12 +3,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from builder import Person, RepoBuilder
 
 from revisionist import config as config_module
 from revisionist import engine, report
 from revisionist.cli import main
 from revisionist.config import Config
+from revisionist.fakerepo.builder import Person, RepoBuilder
 from revisionist.gitio import (
     RawCommit,
     all_objects,

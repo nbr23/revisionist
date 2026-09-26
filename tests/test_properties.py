@@ -4,12 +4,12 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from builder import START, Person, RepoBuilder, When, digest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from revisionist import config as config_module
 from revisionist import engine, report
+from revisionist.fakerepo.builder import START, Person, RepoBuilder, When, digest
 from revisionist.gitio import (
     EMPTY_BLOB,
     GITLINK_MODE,

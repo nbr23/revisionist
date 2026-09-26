@@ -1,6 +1,6 @@
 import pytest
-from builder import RepoBuilder
 
+from revisionist.fakerepo.builder import RepoBuilder
 from revisionist.gitio import (
     CatFile,
     GitError,
