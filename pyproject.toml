@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 revisionist = "revisionist.cli:main"
+revisionist-fakerepo = "revisionist.fakerepo.cli:fakerepo"
 
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13.0"]
