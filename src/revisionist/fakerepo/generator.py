@@ -117,6 +117,7 @@ KINDS = {
 FAMILIES = tuple(KINDS)
 CREDENTIAL_FAMILIES = ("github", "aws")
 MIN_BRANCH_SHARE = 0.35
+DAY = 86400
 NOTES_ONLY = 0.15
 MIXED = 0.2
 MAIN_FILES = (
@@ -370,21 +371,23 @@ class _Generator:
         return stamps
 
     def _dst_days(self, start: date) -> list[int]:
-        tz = self.policy.tz
-
-        def offset(day: date) -> timedelta | None:
-            return datetime.combine(day, time(), tz).utcoffset()
-
         return [
             d
             for d in range(self.settings.days)
-            if offset(start + timedelta(days=d)) != offset(start + timedelta(days=d + 1))
+            if 0 < self._length(start + timedelta(days=d)) != DAY
         ]
 
+    def _midnight(self, day: date) -> int:
+        return int(datetime.combine(day, time(), self.policy.tz).timestamp())
+
+    def _length(self, day: date) -> int:
+        return self._midnight(day + timedelta(days=1)) - self._midnight(day)
+
     def _instant(self, day: date) -> int:
-        tz = self.policy.tz
-        low = int(datetime.combine(day, time(), tz).timestamp())
-        high = int(datetime.combine(day + timedelta(days=1), time(), tz).timestamp())
+        if self._length(day) <= 0:
+            return self._instant(day + timedelta(days=1))
+        low = self._midnight(day)
+        high = low + self._length(day)
         violate = self.rng.random() < self.settings.violation_ratio
         candidate = low
         for _ in range(200):

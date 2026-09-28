@@ -43,3 +43,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - run: docker run --rm -e HYPOTHESIS_PROFILE=thorough revisionist:ci
+      - name: Exploratory batch
+        run: |
+          first=$(( ${{ github.run_number }} * 1000 ))
+          docker run --rm revisionist:ci revisionist-explore batch --seeds "$first..$(( first + 49 ))" --vary

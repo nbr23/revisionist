@@ -99,6 +99,18 @@ def test_small_settings(tmp_path: Path) -> None:
     assert manifest.dropped
 
 
+def test_a_skipped_day_gets_no_commits(tmp_path: Path) -> None:
+    skipped = Settings(zone="Pacific/Apia", start="2011-12-15", days=40, commits=80, mode="inside")
+    manifest = generate(4012, skipped, tmp_path / "repo")
+    p = manifest.policy
+    policy = policy_module.build(p.zone, p.mode, p.business_days, p.business_hours, p.active_hours)
+    days = {
+        policy.local_date(raw.committer.timestamp) for raw in commits(tmp_path / "repo").values()
+    }
+    assert date(2011, 12, 30) not in days
+    assert "2011-12-30" not in manifest.structure.dst_days
+
+
 def test_manifest_round_trip(generated: tuple[Path, Manifest]) -> None:
     _, manifest = generated
     assert manifest_module.loads(manifest_module.dumps(manifest)) == manifest
