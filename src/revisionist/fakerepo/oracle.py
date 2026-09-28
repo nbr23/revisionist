@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from revisionist import policy as policy_module
-from revisionist.fakerepo.manifest import Manifest
+from revisionist.fakerepo.manifest import Manifest, Reference
 from revisionist.gitio import (
     CatFile,
     GitError,
@@ -15,6 +15,8 @@ from revisionist.gitio import (
     parse_tag,
     tree_entries,
 )
+
+NUMBER = re.compile(rb" \(#(\d+)\)$")
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ def check(repo: Path, manifest: Manifest, *, reviewed: bool) -> list[Problem]:
         *_identities(repo, manifest),
         *_times(repo, manifest),
         *(_mentions(repo, manifest) if reviewed else []),
+        *_references(repo, manifest),
         *_tip(repo, manifest),
     ]
 
@@ -205,6 +208,75 @@ def _mentions(repo: Path, manifest: Manifest) -> list[Problem]:
             for match in pattern.finditer(parse_commit(cat.read(oid)[1]).message):
                 problems.append(Problem("mention", f"{oid} still mentions {match.group()!r}"))
     return problems
+
+
+def _references(repo: Path, manifest: Manifest) -> list[Problem]:
+    if not manifest.references:
+        return []
+    numbered: dict[int, list[str]] = {}
+    messages: dict[str, bytes] = {}
+    with CatFile(repo) as cat:
+        for oid in _commits(repo):
+            messages[oid] = parse_commit(cat.read(oid)[1]).message
+            if match := NUMBER.search(messages[oid].split(b"\n", 1)[0]):
+                numbered.setdefault(int(match.group(1)), []).append(oid)
+        tags = {ref.removeprefix("refs/tags/"): tag.message for ref, _, tag in _tags(repo, cat)}
+    problems = [
+        Problem("reference", f"commit #{number} appears {len(oids)} times")
+        for number, oids in sorted(numbered.items())
+        if len(oids) > 1
+    ]
+    for index, reference in enumerate(manifest.references):
+        problems += _reference(index, reference, numbered, messages, tags)
+    return problems
+
+
+def _reference(
+    index: int,
+    reference: Reference,
+    numbered: dict[int, list[str]],
+    messages: dict[str, bytes],
+    tags: dict[str, bytes],
+) -> list[Problem]:
+    if reference.object == "tag":
+        where, message = f"tag {reference.source}", tags.get(reference.source)
+    else:
+        where = f"commit #{reference.number}"
+        found = numbered.get(reference.number) if reference.number else None
+        message = messages[found[0]] if found else None
+    if message is None:
+        return [Problem("reference", f"reference {index}: {where} is missing")]
+    old = _holds(message, reference.text)
+    targets = numbered.get(reference.target_number)
+    if not targets:
+        problems = []
+        if reference.kept:
+            problems.append(
+                Problem(
+                    "reference", f"reference {index}: commit #{reference.target_number} is missing"
+                )
+            )
+        if not old:
+            problems.append(
+                Problem(
+                    "reference", f"reference {index} in {where} changed, but its target is gone"
+                )
+            )
+        return problems
+    new = targets[0].encode()[: len(reference.text)]
+    if _holds(message, new) and (new == reference.text or not old):
+        return []
+    return [
+        Problem(
+            "reference",
+            f"reference {index} in {where} does not name commit #{reference.target_number}"
+            f" as {new.decode()}",
+        )
+    ]
+
+
+def _holds(message: bytes, text: bytes) -> bool:
+    return re.search(rb"\b" + text + rb"\b", message) is not None
 
 
 def _tip(repo: Path, manifest: Manifest) -> list[Problem]:

@@ -1,4 +1,5 @@
 import random
+import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from revisionist.fakerepo.manifest import (
     Location,
     Manifest,
     Mention,
+    Reference,
     Retired,
     Secret,
     Settings,
@@ -130,6 +132,14 @@ MAIN_FILES = (
     b"src/todo.py",
     b"scripts/deploy.sh",
 )
+REFERENCE_LINES = {
+    "full": b"This reverts commit %s.\n",
+    "short": b"Fixes a regression from %s.\n",
+    "pruned": b"Follows up on %s.\n",
+    "reviewed": b"See %s for the first attempt.\n",
+    "tag": b"Includes %s.\n",
+}
+ABBREVIATIONS = (7, 8, 10, 12)
 ODD_NAMES = (
     b"docs/caf\xe9.txt",
     b"docs/with space.md",
@@ -273,6 +283,8 @@ class _Generator:
         self.seed = seed
         self.settings = settings
         self.rng = random.Random(seed)
+        # A separate stream, so planting references leaves every decision of the main one unchanged.
+        self.references_rng = random.Random(f"{seed}/references")
         self.policy = _policy(settings)
         self.repo = RepoBuilder(out, branch=BRANCH)
         self.path = self.repo.path
@@ -294,6 +306,10 @@ class _Generator:
         self.dst_days: list[int] = []
         self.personas: list[Persona] = []
         self.env_files = 0
+        self.numbers: dict[str, int] = {}
+        self.kept: dict[str, bool] = {}
+        self.due: list[tuple[int, str]] = []
+        self.intents: list[tuple[str, str, str, bytes]] = []
         self.pools = self._pools()
 
     def run(self) -> Manifest:
@@ -306,6 +322,7 @@ class _Generator:
         rebased_ops = self._rebase(ops, committed)
         specials = self._assign_specials(ops)
         plants = self._assign_plants(ops)
+        self.due = self._assign_references(ops)
         owners = {op.lane: self.rng.choice(self.personas) for op in ops if op.kind == "fork"}
         for index, op in enumerate(ops):
             if op.kind == "fork":
@@ -317,6 +334,7 @@ class _Generator:
                 if author_gap := self._author_gap(index, rebased_ops):
                     authored[index] = committed[index] - author_gap
                 oid = self._commit(
+                    index,
                     op,
                     persona,
                     committed[index],
@@ -466,6 +484,16 @@ class _Generator:
             target = "file" if roll < 0.6 else "message" if roll < 0.9 else "dropped"
             plants.setdefault(self.rng.choice(commits), []).append(Plant(family, target))
         return plants
+
+    def _assign_references(self, ops: list[Op]) -> list[tuple[int, str]]:
+        main = [i for i, op in enumerate(ops) if op.kind == "commit" and op.lane == BRANCH]
+        middle = main[len(main) // 3 : 2 * len(main) // 3]
+        due = [(0, "reviewed")]
+        if middle:
+            due += sorted(
+                (self.references_rng.choice(middle), kind) for kind in ("full", "short", "pruned")
+            )
+        return due
 
     def _pools(self) -> dict[str, Pool]:
         creds = [fake_credentials(self.rng.getrandbits(32)) for _ in range(2)]
@@ -699,6 +727,7 @@ class _Generator:
 
     def _commit(
         self,
+        position: int,
         op: Op,
         persona: Persona,
         committed: int,
@@ -711,10 +740,12 @@ class _Generator:
         self._changes(op, special, draft)
         for plant in plants:
             self._plant(plant, op, draft)
+        reference = self._reference(position, op, draft)
+        number = None if op.kind == "root" else len(self.numbers) + 1
         committer = self.personas[0] if rebased else persona
         oid = self.repo.commit(
             draft.files,
-            message=self._message(op, draft),
+            message=self._message(op, draft, number),
             branch=op.lane,
             when=(committed, _offset(committer.zone, committed)),
             author_when=(authored, _offset(persona.zone, authored)),
@@ -724,6 +755,11 @@ class _Generator:
         )
         for family, index, location in draft.locations:
             self.pools[family].locations[index].append(replace(location, commit=oid))
+        if number is not None:
+            self.numbers[oid] = number
+        self.kept[oid] = draft.kept(self.dropped)
+        if reference:
+            self.intents.append(("commit", oid, *reference))
         if draft.flavour == "latin1":
             self.encoded.append(oid)
         if draft.mention:
@@ -732,7 +768,43 @@ class _Generator:
             self.taggable.append(oid)
         return oid
 
-    def _message(self, op: Op, draft: Draft) -> bytes:
+    def _reference(self, index: int, op: Op, draft: Draft) -> tuple[str, bytes] | None:
+        if op.kind != "commit" or op.lane != BRANCH or not draft.kept(self.dropped):
+            return None
+        kinds = [
+            kind
+            for start, kind in self.due
+            if start <= index and (kind == "reviewed") == bool(draft.mention)
+        ]
+        for kind in kinds:
+            if not (targets := self._targets(kind, self.repo.tip(BRANCH))):
+                continue
+            self.due = [entry for entry in self.due if entry[1] != kind]
+            target = self.references_rng.choice(targets)
+            text = target.encode()[: self._abbreviation(kind)]
+            draft.body.append(REFERENCE_LINES[kind] % text)
+            return target, text
+        return None
+
+    def _targets(self, kind: str, tip: str | None) -> list[str]:
+        if tip is None:
+            return []
+        ancestors = git("rev-list", tip, cwd=self.path).decode().split()
+        kept = kind != "pruned"
+        found = [oid for oid in ancestors if oid in self.numbers and self.kept[oid] == kept]
+        if kind != "short":
+            return found
+        first = set(git("rev-list", "--first-parent", tip, cwd=self.path).decode().split())
+        return [oid for oid in found if oid not in first] or found
+
+    def _abbreviation(self, kind: str) -> int:
+        if kind == "full":
+            return 40
+        if kind == "pruned":
+            return self.references_rng.choice((*ABBREVIATIONS, 40))
+        return self.references_rng.choice(ABBREVIATIONS)
+
+    def _message(self, op: Op, draft: Draft, number: int | None) -> bytes:
         if op.kind == "root":
             subject = b"Initial commit"
         elif draft.mention:
@@ -741,6 +813,8 @@ class _Generator:
             subject = self._subject().encode()
         if draft.flavour == "latin1":
             subject = "Café: ".encode("latin-1") + subject
+        if number is not None:
+            subject += b" (#%d)" % number
         lines = list(draft.body)
         if self.rng.random() < 0.3:
             lines.append(self._sentence() + b"\n")
@@ -775,6 +849,8 @@ class _Generator:
         if visible and annotated:
             density = self.settings.secret_density
             planted = {i for i in annotated if self.rng.random() < density * 2} or {annotated[-1]}
+        referring = [i for i in annotated if self._targets("tag", targets[i])]
+        referred = self.references_rng.choice(referring) if referring else None
         maintainer = self.personas[0]
         for i, target in enumerate(targets):
             name = f"v0.{i + 1}.0"
@@ -796,6 +872,11 @@ class _Generator:
                 index = self.rng.choice(choices)
                 message += self._secret_line(family, pool.values[index])
                 pool.locations[index].append(Location("tag", commit=target, tag=name))
+            if i == referred:
+                oid = self.references_rng.choice(self._targets("tag", target))
+                text = oid.encode()[: self._abbreviation("tag")]
+                message += REFERENCE_LINES["tag"] % text
+                self.intents.append(("tag", name, oid, text))
             self.repo.tag(
                 name,
                 target,
@@ -872,6 +953,7 @@ class _Generator:
             identities=self._identity_entries(commits, tags),
             violations=self._violations(commits, tags),
             mentions=tuple(self.mentions),
+            references=self._reference_entries(commits, trees, tags, dropped_paths),
             structure=Structure(
                 merges=tuple(self.merges),
                 octopus=tuple(self.octopus),
@@ -927,6 +1009,40 @@ class _Generator:
                     raise FakeRepoError(
                         f"generator bug: kept path {path!r} in {oid} holds a dropped blob"
                     )
+
+    def _reference_entries(
+        self,
+        commits: dict[str, RawCommit],
+        trees: dict[str, dict[bytes, str]],
+        tags: dict,
+        dropped_paths: set[bytes],
+    ) -> tuple[Reference, ...]:
+        def pruned(oid: str) -> bool:
+            raw = commits[oid]
+            if len(raw.parents) != 1:
+                return False
+            before, after = trees[raw.parents[0]], trees[oid]
+            changed = {
+                path for path in before.keys() | after.keys() if before.get(path) != after.get(path)
+            }
+            return bool(changed) and changed <= dropped_paths
+
+        entries = []
+        for kind, source, target, text in self.intents:
+            if kind == "commit":
+                if pruned(source):
+                    raise FakeRepoError(f"generator bug: referring commit {source} is pruned")
+                message, number = commits[source].message, self.numbers[source]
+            else:
+                message, number = tags[source].message, None
+            if not re.search(rb"\b" + text + rb"\b", message):
+                raise FakeRepoError(f"generator bug: {kind} {source} does not hold its reference")
+            entries.append(
+                Reference(
+                    kind, source, number, target, self.numbers[target], text, not pruned(target)
+                )
+            )
+        return tuple(entries)
 
     def _secret_entries(self) -> list[Secret]:
         entries = []

@@ -15,8 +15,8 @@ from revisionist.gitio import git
 
 GOLDEN = Path(__file__).with_name("golden")
 # Canaries: changing either is a deliberate act, with its reason given in the commit message.
-GOLDEN_SOURCE_TIP = "408e52631a8f3f7a2c45208576f84a93ef60a034"
-GOLDEN_OUTPUT_TIP = "09157929b38f4e5ad193585e2c6c9f8ed5a9792d"
+GOLDEN_SOURCE_TIP = "d56db14b127053ba69342831aeade5fe8853a5ea"
+GOLDEN_OUTPUT_TIP = "0eb0a7fed9ca502aee8a4c8e3fcdd60f6d049caa"
 
 DROPPED = {
     ".cursor/rules/style.mdc": ("pattern", 2),
@@ -120,6 +120,20 @@ def tip(repo: Path) -> str:
 
 def test_source_canary(golden: Golden) -> None:
     assert golden.manifest.source_tip == GOLDEN_SOURCE_TIP
+
+
+def test_references_are_planted(golden: Golden) -> None:
+    reviewed = {mention.commit for mention in golden.manifest.mentions}
+    assert [
+        (r.object, r.number, len(r.text), r.target_number, r.kept, r.source in reviewed)
+        for r in golden.manifest.references
+    ] == [
+        ("commit", 45, 12, 38, False, False),
+        ("commit", 51, 7, 1, True, True),
+        ("commit", 58, 40, 34, True, False),
+        ("commit", 59, 8, 32, True, False),
+        ("tag", None, 12, 20, True, False),
+    ]
 
 
 def test_plan_drops(workflow: Workflow) -> None:

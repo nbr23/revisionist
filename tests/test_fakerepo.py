@@ -117,8 +117,8 @@ def test_manifest_round_trip(generated: tuple[Path, Manifest]) -> None:
 
 
 def test_manifest_rejects_other_versions() -> None:
-    with pytest.raises(manifest_module.ManifestError, match="version 1"):
-        manifest_module.loads('{"version": 2}')
+    with pytest.raises(manifest_module.ManifestError, match="version 2"):
+        manifest_module.loads('{"version": 1}')
 
 
 @pytest.mark.parametrize(
@@ -285,6 +285,51 @@ def test_mentions(generated: tuple[Path, Manifest]) -> None:
         assert mention.name in {d.path.rsplit(b"/", 1)[-1] for d in manifest.dropped}
         word = rb"(?<![\w.])" + re.escape(mention.name) + rb"(?!\w)"
         assert re.search(word, history[mention.commit].message)
+
+
+def reference_kinds(manifest: Manifest) -> set[str]:
+    reviewed = {mention.commit for mention in manifest.mentions}
+    kinds = set()
+    for reference in manifest.references:
+        if reference.object == "tag":
+            kinds.add("tag")
+        elif reference.source in reviewed:
+            kinds.add("reviewed")
+        elif not reference.kept:
+            kinds.add("pruned")
+        else:
+            kinds.add("full" if len(reference.text) == 40 else "short")
+    return kinds
+
+
+def test_references(generated: tuple[Path, Manifest]) -> None:
+    repo, manifest = generated
+    history = commits(repo)
+    numbers: dict[int, list[str]] = {}
+    for oid, raw in history.items():
+        if match := re.search(rb" \(#(\d+)\)$", raw.message.split(b"\n", 1)[0]):
+            numbers.setdefault(int(match.group(1)), []).append(oid)
+    assert all(len(oids) == 1 for oids in numbers.values())
+    assert len(numbers) == len(history) - 1 - len(manifest.structure.merges)
+    for reference in manifest.references:
+        if reference.object == "tag":
+            message = annotated(repo, reference.source).message
+            tip = annotated(repo, reference.source).object
+        else:
+            message = history[reference.source].message
+            tip = reference.source
+            assert numbers[reference.number] == [reference.source]
+        assert re.search(rb"\b" + reference.text + rb"\b", message)
+        assert reference.target.encode().startswith(reference.text)
+        assert numbers[reference.target_number] == [reference.target]
+        git("merge-base", "--is-ancestor", reference.target, tip, cwd=repo)
+        changed = git(
+            "diff-tree", "-r", "-z", "--name-only", "--no-commit-id", reference.target, cwd=repo
+        )
+        paths = set(changed.split(b"\0")) - {b""}
+        assert reference.kept == (not paths <= manifest.dropped_paths)
+    if manifest.settings == Settings():
+        assert reference_kinds(manifest) == {"full", "short", "pruned", "reviewed", "tag"}
 
 
 def test_structure(generated: tuple[Path, Manifest]) -> None:

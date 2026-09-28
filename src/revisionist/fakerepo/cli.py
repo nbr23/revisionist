@@ -162,6 +162,7 @@ def summary(manifest: Manifest, out: Path, path: Path) -> str:
             f"  retired identities: {len(manifest.identities)}",
             f"  time violations: {len(manifest.violations)}",
             f"  mentions: {len(manifest.mentions)}",
+            f"  references: {len(manifest.references)}",
             f"Manifest written to {path}",
         ]
     )

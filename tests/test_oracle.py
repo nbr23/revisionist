@@ -7,9 +7,10 @@ import pytest
 
 from revisionist.fakerepo import explore, oracle
 from revisionist.fakerepo import manifest as manifest_module
+from revisionist.fakerepo.builder import RepoBuilder
 from revisionist.fakerepo.explore import DerivedConfig
 from revisionist.fakerepo.generator import generate
-from revisionist.fakerepo.manifest import Manifest, Settings
+from revisionist.fakerepo.manifest import Manifest, Reference, Settings
 
 SETTINGS = Settings(commits=40, branches=2, tags=3)
 ORACLE = Path(oracle.__file__)
@@ -129,6 +130,28 @@ def test_oracle_checks_the_source_itself(generated: tuple[Path, Path, Manifest])
         "tip",
     }
     assert not leaks(problems, manifest)
+
+
+def test_oracle_checks_references(
+    source: RepoBuilder, generated: tuple[Path, Path, Manifest]
+) -> None:
+    _, _, manifest = generated
+    target = source.commit({"a.txt": "a\n"}, message="Add a (#1)\n")
+    stale = "0123456789"
+    source.commit({"b.txt": "b\n"}, message=f"Fix b (#2)\n\nReverts {target[:7]} and {stale}.\n")
+    references = (
+        Reference("commit", "", 2, "", 1, b"abcdef0", True),
+        Reference("commit", "", 2, "", 1, stale.encode(), True),
+        Reference("commit", "", 2, "", 3, b"fedcba9", False),
+        Reference("commit", "", 2, "", 3, stale.encode(), False),
+        Reference("commit", "", 2, "", 3, stale.encode(), True),
+    )
+    problems = oracle.check(source.path, replace(manifest, references=references), reviewed=False)
+    assert [str(p) for p in problems if p.check == "reference"] == [
+        f"[reference] reference 1 in commit #2 does not name commit #1 as {target[:10]}",
+        "[reference] reference 2 in commit #2 changed, but its target is gone",
+        "[reference] reference 4: commit #3 is missing",
+    ]
 
 
 def test_oracle_is_independent_of_the_engine() -> None:

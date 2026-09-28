@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
-VERSION = 1
+VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,17 @@ class Mention:
 
 
 @dataclass(frozen=True)
+class Reference:
+    object: str
+    source: str
+    number: int | None
+    target: str
+    target_number: int
+    text: bytes
+    kept: bool
+
+
+@dataclass(frozen=True)
 class TagInfo:
     name: str
     annotated: bool
@@ -137,6 +148,7 @@ class Manifest:
     identities: tuple[Retired, ...]
     violations: tuple[Violation, ...]
     mentions: tuple[Mention, ...]
+    references: tuple[Reference, ...]
     structure: Structure
     expect: Expect
 
