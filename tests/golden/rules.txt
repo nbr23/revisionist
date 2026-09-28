@@ -1,0 +1,2 @@
+literal:NIGHTJAR==>the project
+regex:\bSEC-\d{4}\b==>SEC-XXXX

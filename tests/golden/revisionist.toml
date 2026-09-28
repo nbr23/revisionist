@@ -1,0 +1,39 @@
+[source]
+repo = "@SOURCE@"
+branch = "main"
+
+[output]
+repo = "@OUTPUT@"
+
+[paths]
+exclude = ["**/CLAUDE.md", "AGENTS.md", ".cursor", "TODO.md", "notes", "docs/internal"]
+
+[scrub]
+rule_files = ["rules.txt"]
+
+[[scrub.rules]]
+id = "internal-host"
+regex = '\b[a-z]+-\d+\.wonka-internal\.example\b'
+replacement = "host.example"
+
+[[scrub.rules]]
+id = "db-password"
+regex = '(?i)(db_password\s*=\s*)\S+'
+replacement = '\1<redacted>'
+
+[trufflehog]
+run = true
+
+[messages]
+overrides = "@SECRETS@/messages.json"
+
+[identity]
+mailmap = "mailmap"
+
+[time]
+zone = "Europe/Paris"
+mode = "outside"
+active_hours = ["07:00", "23:30"]
+jitter = "10m"
+seed = 1885
+offset = "zone"

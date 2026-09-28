@@ -36,7 +36,7 @@ from revisionist.gitio import (
     tree_entries,
 )
 
-PRESETS = {"golden": (1985, Settings())}
+PRESETS = {"golden": (1885, Settings(commits=80, secret_density=0.3))}
 BRANCH = "main"
 BUSINESS_DAYS = ("mon", "tue", "wed", "thu", "fri")
 ZONES = ("Europe/Paris", "America/New_York", "Asia/Kolkata", "Asia/Kathmandu")
