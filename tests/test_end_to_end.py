@@ -108,7 +108,9 @@ def editor(tmp_path: Path) -> str:
     return f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
 
 
-def revisionist(*args: str | Path, git_editor: str | None = None) -> subprocess.CompletedProcess[bytes]:
+def revisionist(
+    *args: str | Path, git_editor: str | None = None
+) -> subprocess.CompletedProcess[bytes]:
     env = {**os.environ, "GIT_EDITOR": git_editor} if git_editor else None
     return subprocess.run([REVISIONIST, *map(str, args)], capture_output=True, env=env, check=False)
 
@@ -146,7 +148,9 @@ def test_every_command_end_to_end(source: RepoBuilder, tmp_path: Path) -> None:
     assert overrides[commits["mention"]] == {"message": "Update readme, see the plan\n"}
     assert results["verify"].stdout == b"Verification passed\n"
 
-    again = revisionist("rewrite", "--config", write(tmp_path, "again", source.path, tmp_path / "out2"))
+    again = revisionist(
+        "rewrite", "--config", write(tmp_path, "again", source.path, tmp_path / "out2")
+    )
     assert again.returncode == 0, again.stderr.decode()
     out = tmp_path / "out"
     assert refs(out) == refs(tmp_path / "out2")
@@ -253,7 +257,9 @@ def test_errors_are_redacted_at_the_cli(
     config = secret_config(write_config, source, branch=SECRET)
 
     assert main(["plan", "--config", str(config.path)]) == 2
-    assert capsys.readouterr().err == f"revisionist: branch {REPLACEMENT} not found in {source.path}\n"
+    assert (
+        capsys.readouterr().err == f"revisionist: branch {REPLACEMENT} not found in {source.path}\n"
+    )
 
 
 def test_composite_failure_redacts_locations(

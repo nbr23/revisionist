@@ -79,7 +79,13 @@ def test_cli(tmp_path: Path) -> None:
     source = tmp_path / "source"
     generate(5, SMALL, source)
     subprocess.run(
-        [Path(sys.executable).with_name("revisionist-fakerepo"), "--seed", "5", "--out", tmp_path / "copy"]
+        [
+            Path(sys.executable).with_name("revisionist-fakerepo"),
+            "--seed",
+            "5",
+            "--out",
+            tmp_path / "copy",
+        ]
         + ["--manifest", tmp_path / "manifest.json"]
         + [f"--set={k}" for k in ("commits=30", "branches=1", "tags=2")],
         check=True,

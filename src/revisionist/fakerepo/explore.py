@@ -230,7 +230,9 @@ def write(derived: DerivedConfig, *, source: Path, output: Path, secrets: Path) 
     return instantiate(template, source=source, output=output, secrets=secrets, here=secrets)
 
 
-def revisionist(*args: str | Path, manifest: Path | None = None) -> subprocess.CompletedProcess[bytes]:
+def revisionist(
+    *args: str | Path, manifest: Path | None = None
+) -> subprocess.CompletedProcess[bytes]:
     env = None
     if manifest is not None:
         editor = [sys.executable, "-m", "revisionist.fakerepo.editor", "--manifest"]
@@ -308,7 +310,9 @@ def run(seed: int, settings: Settings, workdir: Path, template: Path | None = No
     for name, args in steps:
         proc = revisionist(*args, manifest=manifest_path if name == "review" else None)
         if proc.returncode != 0:
-            problems.append(Problem("revisionist", f"{name} exited with {proc.returncode}: {_tail(proc)}"))
+            problems.append(
+                Problem("revisionist", f"{name} exited with {proc.returncode}: {_tail(proc)}")
+            )
             break
     else:
         problems += oracle.check(output, manifest, reviewed=reviewed)

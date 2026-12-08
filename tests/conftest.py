@@ -23,7 +23,9 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     if os.environ.get("REVISIONIST_REQUIRE_TRUFFLEHOG") and shutil.which("trufflehog") is None:
-        raise pytest.UsageError("REVISIONIST_REQUIRE_TRUFFLEHOG is set but trufflehog is not on PATH")
+        raise pytest.UsageError(
+            "REVISIONIST_REQUIRE_TRUFFLEHOG is set but trufflehog is not on PATH"
+        )
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -100,7 +100,9 @@ def workflow(golden: Golden) -> Workflow:
     results = {
         "plan": explore.revisionist("plan", "--config", config, "--report", secrets / "plan.json"),
         "review": explore.revisionist("review", "--config", config, manifest=golden.manifest_path),
-        "rewrite": explore.revisionist("rewrite", "--config", config, "--report", secrets / "rewrite.json"),
+        "rewrite": explore.revisionist(
+            "rewrite", "--config", config, "--report", secrets / "rewrite.json"
+        ),
         "verify": explore.revisionist("verify", "--config", config),
     }
     for name, proc in results.items():

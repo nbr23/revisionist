@@ -44,7 +44,8 @@ def fakerepo(argv: Sequence[str] | None = None) -> int:
 
 def explore(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="revisionist-explore", description="generate a repository, run revisionist on it, check the result"
+        prog="revisionist-explore",
+        description="generate a repository, run revisionist on it, check the result",
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
