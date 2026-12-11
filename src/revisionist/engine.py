@@ -134,6 +134,7 @@ def _job(
         excluded_blobs=frozenset(blob.encode() for blob in blobs),
         rules=ingestion.rules,
         scrub_messages=config.scrub.messages,
+        strip_metadata=config.scrub.metadata == "strip",
         dates=timeplan.plan(history.commits, history.tags, config.time) if config.time else None,
         messages={
             oid: message.encode()

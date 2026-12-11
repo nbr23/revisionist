@@ -44,6 +44,14 @@ def to_dict(result: RewriteResult) -> dict[str, Any]:
                 for path, ids in entries
             ],
         },
+        "metadata": {
+            "stripped": [
+                {"commit": commit, "path": display(path, rules), "removed": list(removed)}
+                for commit, entries in events.stripped.items()
+                for path, removed in entries
+            ],
+            "unchecked": [display(path, rules) for path in sorted(events.unchecked)],
+        },
         "timestamps": _timestamps(result),
         "review": {
             "flagged": [
@@ -95,6 +103,7 @@ def summary(result: RewriteResult) -> str:
         for (path, reason), count in sorted(counts.items()):
             lines.append(f"  {display(path, rules)} (by {reason}, {count} commit(s))")
     lines.extend(_scrub_summary(result))
+    lines.extend(_metadata_summary(result))
     timestamps = data["timestamps"]
     if timestamps["commits"] or timestamps["tags"]:
         lines.append(
@@ -129,6 +138,26 @@ def _scrub_summary(result: RewriteResult) -> list[str]:
     if binary:
         lines.append(f"Binary files left unscrubbed: {len(binary)}")
         lines.extend(f"  {display(path, result.ingestion.rules)}" for path in binary)
+    return lines
+
+
+def _metadata_summary(result: RewriteResult) -> list[str]:
+    events = result.events
+    rules = result.ingestion.rules
+    removed: dict[bytes, set[str]] = {}
+    for entries in events.stripped.values():
+        for path, kinds in entries:
+            removed.setdefault(path, set()).update(kinds)
+    lines = []
+    if removed:
+        lines.append(f"Metadata stripped: {len(removed)} file(s)")
+        lines.extend(
+            f"  {display(path, rules)} ({', '.join(sorted(kinds))})"
+            for path, kinds in sorted(removed.items())
+        )
+    if events.unchecked:
+        lines.append(f"Binary files with unchecked metadata: {len(events.unchecked)}")
+        lines.extend(f"  {display(path, rules)}" for path in sorted(events.unchecked))
     return lines
 
 

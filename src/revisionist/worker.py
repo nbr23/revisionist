@@ -11,6 +11,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
+from revisionist import metadata
 from revisionist.errors import RevisionistError
 from revisionist.gitio import GITLINK_MODE
 from revisionist.paths import PathMatcher
@@ -29,6 +30,7 @@ class Job:
     excluded_blobs: frozenset[bytes] = frozenset()
     rules: RuleSet = field(default_factory=RuleSet)
     scrub_messages: bool = True
+    strip_metadata: bool = True
     dates: TimePlan | None = None
     messages: dict[str, bytes] = field(default_factory=dict)
     identities: dict[Person, Person] = field(default_factory=dict)
@@ -40,6 +42,8 @@ class Events:
     content_drops: dict[str, tuple[bytes, ...]] = field(default_factory=dict)
     scrubbed: dict[str, tuple[bytes, ...]] = field(default_factory=dict)
     binary: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]] = field(default_factory=dict)
+    stripped: dict[str, tuple[tuple[bytes, tuple[str, ...]], ...]] = field(default_factory=dict)
+    unchecked: set[bytes] = field(default_factory=set)
     messages: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     overridden: list[str] = field(default_factory=list)
@@ -88,6 +92,8 @@ class _Scrubbed:
     blob_id: bytes | int
     changed: bool
     binary_rules: tuple[str, ...]
+    removed: tuple[str, ...] = ()
+    unchecked: bool = False
 
 
 class _Callbacks:
@@ -98,6 +104,7 @@ class _Callbacks:
         self._dropped: list[bytes] = []
         self._scrubbed: list[bytes] = []
         self._binary: list[tuple[bytes, tuple[str, ...]]] = []
+        self._stripped: list[tuple[bytes, tuple[str, ...]]] = []
         self.events = Events()
 
     def filename(self, filename: bytes) -> bytes | None:
@@ -111,7 +118,7 @@ class _Callbacks:
         if blob_id in self._job.excluded_blobs:
             self._dropped.append(filename)
             return filename, None, blob_id
-        if not self._job.rules:
+        if not (self._job.rules or self._job.strip_metadata):
             return filename, mode, blob_id
         result = self._cache.get(blob_id)
         if result is None:
@@ -121,17 +128,27 @@ class _Callbacks:
             self._scrubbed.append(filename)
         if result.binary_rules:
             self._binary.append((filename, result.binary_rules))
+        if result.removed:
+            self._stripped.append((filename, result.removed))
+        if result.unchecked:
+            self.events.unchecked.add(filename)
         return filename, mode, result.blob_id
 
     def _scrub_blob(self, blob_id: bytes, value: Any) -> _Scrubbed:
         data = value.get_contents_by_identifier(blob_id)
+        stripped = metadata.strip(data) if self._job.strip_metadata else None
+        removed: tuple[str, ...] = ()
+        if stripped:
+            data, removed = stripped.data, stripped.removed
         if is_binary(data):
-            return _Scrubbed(blob_id, False, self._job.rules.matching(data))
+            unchecked = self._job.strip_metadata and stripped is None
+            new_id = value.insert_file_with_contents(data) if removed else blob_id
+            return _Scrubbed(new_id, False, self._job.rules.matching(data), removed, unchecked)
         scrubbed, hits = self._job.rules.scrub(data)
-        if not hits:
-            return _Scrubbed(blob_id, False, ())
         self.events.hits.update(hits)
-        return _Scrubbed(value.insert_file_with_contents(scrubbed), True, ())
+        if not (hits or removed):
+            return _Scrubbed(blob_id, False, ())
+        return _Scrubbed(value.insert_file_with_contents(scrubbed), bool(hits), (), removed)
 
     def commit(self, commit: Any, metadata: dict[str, Any]) -> None:
         oid = commit.original_id.decode()
@@ -139,6 +156,7 @@ class _Callbacks:
             (self.events.content_drops, self._dropped),
             (self.events.scrubbed, self._scrubbed),
             (self.events.binary, self._binary),
+            (self.events.stripped, self._stripped),
         ):
             if pending:
                 target[oid] = tuple(pending)

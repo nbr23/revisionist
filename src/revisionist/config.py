@@ -18,6 +18,7 @@ from revisionist.scrub import (
 
 DEFAULT_REPLACEMENT = "***REMOVED***"
 BINARY_MODES = ("fail", "skip")
+METADATA_MODES = ("strip", "keep")
 
 
 class ConfigError(RevisionistError):
@@ -47,6 +48,7 @@ class ScrubConfig:
     replacement: bytes = DEFAULT_REPLACEMENT.encode()
     messages: bool = True
     binary: str = "fail"
+    metadata: str = "strip"
 
 
 @dataclass(frozen=True)
@@ -139,12 +141,17 @@ def _paths(table: dict[str, Any]) -> PathsConfig:
 
 
 def _scrub(table: dict[str, Any], base: Path) -> ScrubConfig:
-    _check_keys(table, "scrub", {"replacement", "rule_files", "messages", "binary", "rules"})
+    _check_keys(
+        table, "scrub", {"replacement", "rule_files", "messages", "binary", "metadata", "rules"}
+    )
     default = _value(table, "scrub", "replacement", str)
     default = (DEFAULT_REPLACEMENT if default is None else default).encode()
     binary = _value(table, "scrub", "binary", str) or "fail"
     if binary not in BINARY_MODES:
         raise ConfigError(f"scrub.binary must be one of {', '.join(BINARY_MODES)}")
+    metadata = _value(table, "scrub", "metadata", str) or "strip"
+    if metadata not in METADATA_MODES:
+        raise ConfigError(f"scrub.metadata must be one of {', '.join(METADATA_MODES)}")
     messages = _value(table, "scrub", "messages", bool)
     try:
         rules = [
@@ -167,6 +174,7 @@ def _scrub(table: dict[str, Any], base: Path) -> ScrubConfig:
         replacement=default,
         messages=True if messages is None else messages,
         binary=binary,
+        metadata=metadata,
     )
 
 

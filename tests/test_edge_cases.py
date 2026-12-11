@@ -226,7 +226,7 @@ def test_binary_without_match_under_skip_is_not_reported(
 
     assert result.events.binary == {}
     assert blob_at(config.output.repo, "main", b"logo.png") == PNG + b"pixels"
-    assert "Binary files" not in report.summary(result)
+    assert "Binary files left unscrubbed" not in report.summary(result)
 
 
 def test_excluded_binaries_with_matches_do_not_fail(

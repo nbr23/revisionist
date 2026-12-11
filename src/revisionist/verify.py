@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from revisionist import metadata
 from revisionist.config import Config
 from revisionist.errors import RevisionistError
 from revisionist.gitio import (
@@ -52,6 +53,7 @@ def verify(
         *_excluded_paths(repo, config.paths.exclude),
         *_excluded_content(repo, config, history),
         *_secrets(repo, config, rules),
+        *_metadata(repo, config),
         *_ref_names(repo, rules),
         *_times(repo, config, history),
         *_mailmap(repo, config),
@@ -144,6 +146,18 @@ def _secrets(repo: Path, config: Config, rules: RuleSet) -> list[Violation]:
                 violations.append(
                     Violation("secrets", f"{kind} {oid} matches scrub rule {rule.id}")
                 )
+    return sorted(violations, key=lambda v: v.detail)
+
+
+def _metadata(repo: Path, config: Config) -> list[Violation]:
+    if config.scrub.metadata != "strip":
+        return []
+    violations = []
+    for oid, kind, data in all_objects(repo):
+        stripped = metadata.strip(data) if kind == "blob" else None
+        if stripped and stripped.removed:
+            found = ", ".join(stripped.removed)
+            violations.append(Violation("metadata", f"{stripped.format} blob {oid} has {found}"))
     return sorted(violations, key=lambda v: v.detail)
 
 
