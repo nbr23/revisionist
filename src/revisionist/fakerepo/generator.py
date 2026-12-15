@@ -777,6 +777,11 @@ class _Generator:
             if start <= index and (kind == "reviewed") == bool(draft.mention)
         ]
         for kind in kinds:
+            # TruffleHog can mistake a nearby full SHA for a legacy GitHub token.
+            if kind in ("full", "pruned") and any(
+                family == "github" and loc.object == "commit" for family, _, loc in draft.locations
+            ):
+                continue
             if not (targets := self._targets(kind, self.repo.tip(BRANCH))):
                 continue
             self.due = [entry for entry in self.due if entry[1] != kind]

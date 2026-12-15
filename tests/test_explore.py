@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from revisionist.fakerepo import explore
@@ -103,6 +103,7 @@ def test_cli(tmp_path: Path) -> None:
 
 
 @settings(max_examples=EXAMPLES)
+@example(seed=766)
 @given(seed=st.integers(0, 2**32 - 1))
 def test_random_scenarios(tmp_path_factory: pytest.TempPathFactory, seed: int) -> None:
     outcome = explore.run(seed, explore.random_settings(seed), tmp_path_factory.mktemp("explore"))
